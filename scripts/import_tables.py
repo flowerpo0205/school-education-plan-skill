@@ -1,56 +1,57 @@
 # -*- coding: utf-8 -*-
-"""Ⅰ-8 본교 실태 분석을 올해 학교평가 자료 기준으로 바꾼다.
-- 다른 hwpx의 표를 통째로 가져와 교육계획의 옛 표 자리에 넣는다(서식은 새 자료 그대로, 글꼴은 굴림·표 9pt로 맞춤).
-  표가 쓰는 글자모양·문단모양·테두리를 교육계획 header 목록 맨 끝에 복제하고 번호를 바꿔 단다.
-- 추진 성과 표는 교육계획 표를 그대로 두고 보고자료 【4】 내용으로 채운다.
-사용: python import_tables.py 입력.hwpx 출력.hwpx 보고자료.hwpx 평가서.hwpx 보고자료.txt [종합의견.txt]
-※ 섹션·문단 번호(s0[172] 등)와 표 번호(rep.table(1) 등)는 사례 문서 기준. 학교 문서 지도에 맞게 고친다.
+"""다른 hwpx(학교평가서, 설문 보고자료 등)의 표를 통째로 가져와 교육계획의 옛 표 자리에 넣는다.
+- 표가 쓰는 글자모양·문단모양·테두리를 교육계획 header 목록 맨 끝에 복제하고 번호를 다시 단다.
+- 글꼴은 교육계획 기준 글꼴로, 9.5~13pt 글자는 표 기준 크기로, 줄간격은 상한으로 맞춘다.
+- 위치 설정은 새 표 그대로 둔다(treatAsChar=0이라 긴 표도 쪽을 넘어감). 셀 좌우 여백을 넣는다.
+사용: python import_tables.py 입력.hwpx 출력.hwpx imports.json   (examples/imports.json)
+imports.json
+  sources: {"이름": "경로.hwpx"}  · 표 번호는 그 문서의 바깥 표 순서(0부터)
+  swap:    [{"sec":0,"top":173,"src":"평가서","table":5}]            옛 표를 새 표로 바꿈
+  insert:  [{"after":[0,173],"heading_from":[0,172],"heading":"새 소제목","container_from":[0,173],"src":"평가서","table":1}]
+  delete:  [[1,2]]                                                   최상위 문단 삭제(옛 도형 등)
+번호는 모두 고치기 전 문서 기준. 가져온 뒤 col_widths.py로 칸 너비를, PDF로 모양을 확인한다.
 """
-import sys, re, copy, zipfile
+import sys, re, copy, json, zipfile
 from lxml import etree
 P = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
 H = '{http://www.hancom.co.kr/hwpml/2011/head}'
-NS = {'hh': H[1:-1], 'hp': P[1:-1]}
-src, dst, rep_path, eval_path, rep_txt = sys.argv[1:6]
-summary_path = sys.argv[6] if len(sys.argv) > 6 else None
+NS = {'hh': H[1:-1]}
+src, dst, cfgf = sys.argv[1:4]
+cfg = json.load(open(cfgf, encoding='utf-8'))
+FONT, PT, LS, MARGIN = cfg.get('font', '굴림'), int(cfg.get('table_pt', 9) * 100), cfg.get('max_line', 130), str(cfg.get('cell_lr_margin', 510))
 
 zp = zipfile.ZipFile(src)
 head = etree.fromstring(zp.read('Contents/header.xml'))
-secs = {s: etree.fromstring(zp.read(f'Contents/section{s}.xml')) for s in (0, 1)}
-cpl = head.find('.//hh:charProperties', NS); ppl = head.find('.//hh:paraProperties', NS); bfl = head.find('.//hh:borderFills', NS)
-gulim = {}
+secs = {int(re.search(r'(\d+)', n).group(1)): etree.fromstring(zp.read(n))
+        for n in zp.namelist() if re.match(r'Contents/section\d+\.xml', n)}
+tops = {s: [p for p in r if p.tag == P + 'p'] for s, r in secs.items()}
+cpl, ppl, bfl = (head.find(f'.//hh:{k}', NS) for k in ('charProperties', 'paraProperties', 'borderFills'))
+font_ids = {}
 for ff in head.iterfind('.//hh:fontface', NS):
     for f in ff.iterfind('hh:font', NS):
-        if f.get('face') == '굴림': gulim[ff.get('lang').lower()] = f.get('id'); break
+        if f.get('face') == FONT: font_ids[ff.get('lang').lower()] = f.get('id'); break
 
 class Source:
     def __init__(self, path):
-        z = zipfile.ZipFile(path)
-        self.head = etree.fromstring(z.read('Contents/header.xml'))
-        self.cps = list(self.head.find('.//hh:charProperties', NS))
-        self.pps = list(self.head.find('.//hh:paraProperties', NS))
-        self.bfs = {b.get('id'): b for b in self.head.find('.//hh:borderFills', NS)}
-        self.tables = []
-        for n in sorted(x for x in z.namelist() if re.match(r'Contents/section\d+\.xml', x)):
-            for tb in etree.fromstring(z.read(n)).iter(P + 'tbl'):
-                if not any(a.tag == P + 'tbl' for a in tb.iterancestors()): self.tables.append(tb)
+        z = zipfile.ZipFile(path); h = etree.fromstring(z.read('Contents/header.xml'))
+        self.cps = list(h.find('.//hh:charProperties', NS)); self.pps = list(h.find('.//hh:paraProperties', NS))
+        self.bfs = {b.get('id'): b for b in h.find('.//hh:borderFills', NS)}
+        self.tables = [tb for n in sorted(x for x in z.namelist() if re.match(r'Contents/section\d+\.xml', x))
+                       for tb in etree.fromstring(z.read(n)).iter(P + 'tbl')
+                       if not any(a.tag == P + 'tbl' for a in tb.iterancestors())]
         self.cmap, self.pmap, self.bmap = {}, {}, {}
-
     def bf(self, bid):
         if bid not in self.bmap:
             c = copy.deepcopy(self.bfs[bid]); nid = str(len(bfl) + 1); c.set('id', nid); bfl.append(c); self.bmap[bid] = nid
         return self.bmap[bid]
-
     def cp(self, cid):
         if cid not in self.cmap:
             c = copy.deepcopy(self.cps[int(cid)]); nid = str(len(cpl)); c.set('id', nid)
-            for l, v in gulim.items(): c.find('hh:fontRef', NS).set(l, v)
-            h = int(c.get('height'))
-            if 950 <= h <= 1300: c.set('height', '900')
+            for l, v in font_ids.items(): c.find('hh:fontRef', NS).set(l, v)
+            if 950 <= int(c.get('height')) <= 1300: c.set('height', str(PT))
             if c.get('borderFillIDRef'): c.set('borderFillIDRef', self.bf(c.get('borderFillIDRef')))
             cpl.append(c); self.cmap[cid] = nid
         return self.cmap[cid]
-
     def pp(self, pid):
         if pid not in self.pmap:
             c = copy.deepcopy(self.pps[int(pid)]); nid = str(len(ppl)); c.set('id', nid); c.set('tabPrIDRef', '0')
@@ -58,93 +59,50 @@ class Source:
             if hd is not None: hd.set('type', 'NONE'); hd.set('idRef', '0'); hd.set('level', '0')
             for b in c.iter(H + 'border'): b.set('borderFillIDRef', self.bf(b.get('borderFillIDRef')))
             for ls in c.iter(H + 'lineSpacing'):
-                if ls.get('type') == 'PERCENT' and int(ls.get('value')) > 130: ls.set('value', '130')
+                if ls.get('type') == 'PERCENT' and int(ls.get('value')) > LS: ls.set('value', str(LS))
             ppl.append(c); self.pmap[pid] = nid
         return self.pmap[pid]
-
-    def table(self, k, old_tbl):
+    def table(self, k, table_id):
         t = copy.deepcopy(self.tables[k])
         for el in t.iter():
-            if el.get('borderFillIDRef') and el.tag != H + 'border': el.set('borderFillIDRef', self.bf(el.get('borderFillIDRef')))
+            if el.get('borderFillIDRef'): el.set('borderFillIDRef', self.bf(el.get('borderFillIDRef')))
             if el.tag == P + 'run' and el.get('charPrIDRef'): el.set('charPrIDRef', self.cp(el.get('charPrIDRef')))
             if el.tag == P + 'p':
                 el.set('paraPrIDRef', self.pp(el.get('paraPrIDRef'))); el.set('styleIDRef', '0')
                 for la in el.findall(P + 'linesegarray'): el.remove(la)
-        # 자리 잡기는 새 표 그대로(쪽 넘김 허용 treatAsChar=0). 옛 표의 글자처럼 취급을 따르면 긴 표가 한 쪽에서 잘린다.
-        # 원본 셀 좌우 여백이 0이라 글자가 칸 선에 붙음 → 좌우 510(약 1.8mm)
-        t.find(P + 'inMargin').set('left', '510'); t.find(P + 'inMargin').set('right', '510')
-        for cm in t.iter(P + 'cellMargin'): cm.set('left', '510'); cm.set('right', '510')
-        t.set('id', old_tbl.get('id'))
+        t.find(P + 'inMargin').set('left', MARGIN); t.find(P + 'inMargin').set('right', MARGIN)
+        for cm in t.iter(P + 'cellMargin'): cm.set('left', MARGIN); cm.set('right', MARGIN)
+        t.set('id', str(table_id))
         return t
 
-rep, ev = Source(rep_path), Source(eval_path)
-s0 = [p for p in secs[0] if p.tag == P + 'p']; s1 = [p for p in secs[1] if p.tag == P + 'p']
+srcs = {k: Source(v) for k, v in cfg['sources'].items()}
+next_id = [1900000000]
+def new_id(): next_id[0] += 1; return next_id[0]
 def tbl_of(p): return p.find('.//' + P + 'tbl')
-def text_of(el): return ''.join(t.text or '' for t in el.iter(P + 't'))
-def swap(p, newt):
-    old = tbl_of(p); old.getparent().replace(old, newt)
+def swap(p, newt): old = tbl_of(p); old.getparent().replace(old, newt)
+def at(pair): return tops[pair[0]][pair[1]]
 
-# 위치 확인
-assert '평가내용' in text_of(s0[172]) and '추진 성과' in text_of(s0[174]) and '학생 설문' in text_of(s0[176])
-assert '학부모 설문' in text_of(s0[178]) and '교직원 설문' in text_of(s0[180]) and 'SWOT' in text_of(s1[0])
-
-# 1) 가) 평가지표·평가문항 ← 평가서 서식3-2
-swap(s0[173], ev.table(5, tbl_of(s0[173])))
-# 나) 영역별 평가 결과 ← 평가서 서식3-1 결과표 (새 제목 문단 + 표 문단)
-h = copy.deepcopy(s0[172]); t0 = list(h.iter(P + 't')); t0[0].text = '영역별 평가 결과(4단계 척도)'
-for t in t0[1:]: t.text = ''
-for la in h.findall(P + 'linesegarray'): h.remove(la)
-tp = copy.deepcopy(s0[173]); swap(tp, ev.table(1, tbl_of(s0[173])))
-tbl_of(tp).set('id', str(int(tbl_of(s0[173]).get('id')) + 7))
-s0[173].addnext(h); h.addnext(tp)
-# 학생·학부모·교직원 ← 보고자료 표 1·2·3, SWOT ← 표 4
-swap(s0[177], rep.table(1, tbl_of(s0[177])))
-swap(s0[179], rep.table(2, tbl_of(s0[179])))
-swap(s0[181], rep.table(3, tbl_of(s0[181])))
-swap(s1[3], rep.table(4, tbl_of(s1[3])))
-secs[1].remove(s1[2])  # 옛 SWOT 도형(글상자·그림)
-
-# 다) 추진 성과 표 채우기 ← 보고자료 【4】 + 서식3-1 종합의견
-lines = open(rep_txt, encoding='utf-8').read().split('\n')
-a, b = lines.index('【4】 영역별 추진 성과 및 향후 추진계획'), lines.index('【5】 SWOT 분석 및 전략')
-areas = []; cur = None; part = None
-for ln in lines[a + 1:b]:
-    if re.match(r'^Ⅰ|^Ⅱ|^Ⅲ', ln): cur = {'good': [], 'bad': []}; areas.append(cur); continue
-    if ln.startswith('【우수'): part = 'good'; continue
-    if ln.startswith('【개선'): part = 'bad'; continue
-    if ln.startswith('○'): cur[part].append([ln[1:].strip(), []])
-    elif ln.startswith('-'): cur[part][-1][1].append(ln[1:].strip())
-def items(lst): return [f"{t}: {' '.join(s if s.endswith('.') else s + '.' for s in body)}" for t, body in lst]
-
-def fill_cell(tc, paras):
-    ps = [p for p in tc.iter(P + 'p') if p.find('.//' + P + 'p') is None]
-    tmpl = ps[-1] if len(ps) > 1 and tc.find(P + 'cellAddr').get('rowAddr') == '4' else ps[0]
-    tmpl = copy.deepcopy(ps[0]); parent = ps[0].getparent()
-    for p in ps: parent.remove(p)
-    for txt in paras:
-        p = copy.deepcopy(tmpl); ts = list(p.iter(P + 't'))
-        ts[0].text = txt
-        for t in ts[1:]: t.text = ''
-        for la in p.findall(P + 'linesegarray'): p.remove(la)
-        parent.append(p)
-
-tb = tbl_of(s0[175]); cells = {}
-for tc in tb.iter(P + 'tc'):
-    a_ = tc.find(P + 'cellAddr'); cells[(int(a_.get('rowAddr')), int(a_.get('colAddr')))] = tc
-for i, ar in enumerate(areas, start=1):
-    fill_cell(cells[(i, 1)], items(ar['good'])); fill_cell(cells[(i, 2)], items(ar['bad']))
-if summary_path:  # 종합의견 행: 학교평가서 종합의견을 한 줄에 한 문단으로 적은 텍스트 파일
-    fill_cell(cells[(4, 1)], [l.strip() for l in open(summary_path, encoding='utf-8') if l.strip()])
-print('영역', len(areas), [len(x['good']) for x in areas], [len(x['bad']) for x in areas])
-
+# 번호는 고치기 전 기준이므로 요소를 먼저 집어 둔다
+jobs_swap = [(at([j['sec'], j['top']]), j) for j in cfg.get('swap', [])]
+jobs_ins = [(at(j['after']), at(j['heading_from']), at(j['container_from']), j) for j in cfg.get('insert', [])]
+jobs_del = [at(d) for d in cfg.get('delete', [])]
+for p, j in jobs_swap:
+    swap(p, srcs[j['src']].table(j['table'], new_id())); print('바꿈', j)
+for after, hfrom, cfrom, j in jobs_ins:
+    h = copy.deepcopy(hfrom); ts = list(h.iter(P + 't')); ts[0].text = j['heading']
+    for t in ts[1:]: t.text = ''
+    for la in h.findall(P + 'linesegarray'): h.remove(la)
+    c = copy.deepcopy(cfrom); swap(c, srcs[j['src']].table(j['table'], new_id()))
+    after.addnext(h); h.addnext(c); print('넣음', j['heading'])
+for p in jobs_del: p.getparent().remove(p); print('삭제 문단 1')
 for l in (cpl, ppl, bfl): l.set('itemCnt', str(len(l)))
-print('추가 charPr', len(rep.cmap) + len(ev.cmap), 'paraPr', len(rep.pmap) + len(ev.pmap), 'borderFill', len(rep.bmap) + len(ev.bmap))
 
 def ser(el): return etree.tostring(el, xml_declaration=True, encoding='UTF-8', standalone=True)
 with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zo:
     for info in zp.infolist():
         d = zp.read(info.filename)
         if info.filename == 'Contents/header.xml': d = ser(head)
-        m = re.match(r'Contents/section(\d)\.xml', info.filename)
-        if m and int(m.group(1)) in secs: d = ser(secs[int(m.group(1))])
+        m = re.match(r'Contents/section(\d+)\.xml', info.filename)
+        if m: d = ser(secs[int(m.group(1))])
         zo.writestr(info, d, compress_type=zipfile.ZIP_STORED if info.filename == 'mimetype' else zipfile.ZIP_DEFLATED)
+print('saved', dst)
