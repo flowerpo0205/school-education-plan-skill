@@ -5,6 +5,7 @@ import unicodedata
 
 import openpyxl
 
+from dept_detect import name_key
 from dept_hwpx import P, clear_lines
 from dept_ranges import spans
 from hwpx_edits import EXCLUDED, text_slots
@@ -29,11 +30,28 @@ HEADERS = {
 }
 APPROVED = {'반영', '승인'}
 MEMO = {'메모', '판단필요', '신규사업', '신규사업채택', '학교여건', '검토필요', '미정'}
-# 발송 전에 별도로 이름 등을 대조한다. 아래 항목은 의심 행 전체를 보류한다.
-SENSITIVE = re.compile(
-    r'@|성명|연락처|담당자|이메일|\b0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}\b|\b\d{6}[- ]?\d{7}\b'
-    r'|(?:교사|교장|교감|담당|부장|주무관)\s*[:：]|[가-힣]{3}\s*(?:교사|교장|교감|주무관|선생님)\b'
+# 사업명 예외는 직함 주변의 이름 추정에만 적용한다. 원문이나 다른 열은 지우지 않는다.
+PROGRAMS = re.compile(r'(?<!\w)살핌이[ 　]*선생님(?!\w)')
+CONTACT = re.compile(
+    r'@|성명|연락처|담당자|이메일|(?<!\d)0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}(?!\d)'
+    r'|(?<!\d)\d{6}[- ]?\d{7}(?!\d)|(?:교사|교장|교감|담당|부장|주무관)\s*[:：]')
+PERSON = re.compile(
+    r'[가-힣]{3}\s*(?:교사|교장|교감|주무관|선생님)\b'
     r'|\b(?:교사|교장|교감|부장|주무관)\s+[가-힣]{3}\b')
+
+
+def blocked_reason(row):
+    """셀별로 검사해 서로 다른 열의 끝과 시작을 이름으로 잘못 잇지 않는다."""
+    if row['blocked']:
+        return f"{row.get('blocked_columns', '')} 수식·오류 확인 필요".strip()
+    for key in HEADERS:
+        value = str(row.get(key, ''))
+        col = row.get('columns', {}).get(key, key)
+        if CONTACT.search(value):
+            return f'{col}열 개인정보 의심 (연락처·식별정보)'
+        if PERSON.search(PROGRAMS.sub(' ', value)):
+            return f'{col}열 개인정보 의심 (직함과 이름)'
+    return ''
 
 
 def needs_memo(row):
@@ -70,8 +88,11 @@ def read_proposals(path):
             if not row['id'].isdigit() or row['id'] in seen:
                 raise ValueError(f'반영목록 {n}행의 번호 누락·중복 또는 숫자가 아닌 값')
             seen.add(row['id'])
-            row['blocked'] = any(i < len(cells) and cells[i].data_type in ('f', 'e')
-                                 for i in cols.values())
+            row['columns'] = {k: openpyxl.utils.get_column_letter(i+1) for k, i in cols.items()}
+            blocked = [openpyxl.utils.get_column_letter(i+1)+'열' for i in cols.values()
+                       if i < len(cells) and cells[i].data_type in ('f', 'e')]
+            row['blocked'] = bool(blocked)
+            row['blocked_columns'] = ', '.join(blocked)
             rows.append(row)
         if not cols:
             raise ValueError('반영목록의 열 제목을 찾지 못했습니다.')
@@ -82,7 +103,7 @@ def read_proposals(path):
 
 def _key(text):
     # 장 번호의 Ⅴ와 V를 함께 찾는다. 본문과 요청 문장은 변환하지 않는다.
-    return re.sub(r'\s*-\s*', '-', unicodedata.normalize('NFKC', text.strip()))
+    return re.sub(r'\s*-\s*', '-', unicodedata.normalize('NFKC', text.strip().replace('ㆍ', '·')))
 
 
 def _aliases(depts):
@@ -99,10 +120,18 @@ def _owners(row, names):
     """담당 열이 있으면 우선한다. 없을 때만 위치의 장·절 또는 부서명을 읽는다."""
     if row.get('owner'):
         key = _key(row['owner'])
+        # 한 부서 안의 공백·가운뎃점 변형도 배포 직전 범위 대조에 사용한다.
+        def resolve(label):
+            if label in names:
+                return names[label]
+            target = name_key(label)
+            matches = {v for k, v in names.items() if name_key(k) == target}
+            return matches.pop() if len(matches) == 1 else None
+
         if key in names:
             return {names[key]}
-        labels = [_key(t) for t in re.split(r'[,、/;\n]', key)]
-        return {names[t] for t in labels} if all(t in names for t in labels) else set()
+        owners = {resolve(_key(t)) for t in re.split(r'[,、/;\n]', key)}
+        return owners if None not in owners else set()
     place = _key(row['location'])
     found = set()
     chapters = {k.split('-')[0] for k in names if re.fullmatch(r'[IVX0-9]+-\d+', k)}
@@ -241,8 +270,8 @@ def prepare(xlsx, cfg, sections, mode):
                    reason='')
         log.append(rec)
         item = {k: row[k] for k in ('id', 'location', 'old', 'new', 'basis', 'priority')}
-        if row['blocked'] or SENSITIVE.search('\n'.join(item.values())):
-            rec['reason'] = '개인정보 또는 수식·오류 확인 필요'
+        if reason := blocked_reason(row):
+            rec['reason'] = reason
             continue
         if mode == 'approved' and row['decision'] not in APPROVED:
             rec.update(status='승인 대기', reason='확인 칸 미승인')

@@ -23,3 +23,5 @@ _작업기록.md
 05 부서 제출/
 06 최종/
 .pytest_cache/
+.tmp_*/
+*.bundle

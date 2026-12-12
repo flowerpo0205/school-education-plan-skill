@@ -13,8 +13,23 @@ import zipfile
 from dept_hwpx import dump, load, read_sections, sha
 from hwpx_edits import passages
 
-YEAR = re.compile(r'20[2-4]\d')
+# 한글의 공백·전각 공백·줄바꿈 없는 공백은 보존한다. 탭과 줄바꿈은 경계다.
+SPACE = r'[^\S\r\n\t]*'
+FULL = rf'2{SPACE}0{SPACE}[2-4]{SPACE}[0-9]'
+SHORT = rf"[’‘'＇´\x60](?!{SPACE}{FULL}){SPACE}[2-4][0-9](?=(?:학{SPACE})?년|[^\w]|$)"
+BARE = rf'[2-4][0-9](?={SPACE}(?:학{SPACE})?년(?!간|차|째))'
+YEAR = re.compile(rf'(?<!\d)(?:{FULL}|{SHORT}|{BARE})(?!\d)')
 LOCATION = ('sec', 'top', 'table_path', 'row', 'col', 'occurrence')
+
+
+def shifted_year(raw, shift):
+    """숫자만 바꿔 공백 위치와 축약 부호를 원문처럼 유지한다."""
+    digits = re.sub(r'\D', '', raw)
+    value = int(digits) + (2000 if len(digits) == 2 else 0) + shift
+    if not 2000 <= value <= 2099:
+        raise ValueError('2000~2099년 밖으로 이동하는 연도는 fix로 직접 지정하세요.')
+    updated = iter(str(value)[-len(digits):])
+    return re.sub(r'\d', lambda _: next(updated), raw)
 
 
 def year_hits(parts):
@@ -50,7 +65,10 @@ def scan(hwpx, pdf, docmap=None):
         t = part.text
         key = re.sub(r'\s', '', t[max(0, m.start()-8):m.end()+12])
         hits = [n+1 for n in range(max(0, first-1), min(end, len(pages))) if key in pages[n]]
-        rows.append(dict(i=len(rows), **location, chap=name, year=m.group(),
+        raw = m.group()
+        form = ('축약' if len(re.sub(r'\D', '', raw)) == 2
+                else '공백형' if len(raw) > 4 else '네 자리')
+        rows.append(dict(i=len(rows), **location, chap=name, year=raw, form=form,
                          ctx=t[max(0, m.start()-25):m.end()+30].strip(),
                          page=hits[0] if len(hits) == 1 else None, page_candidates=hits,
                          tbl=bool(part.table_path), source_sha256=digest))

@@ -34,7 +34,7 @@ def validate(cfg, sections):
     sizes = {sec: len(root.findall(P+'p')) for sec, root in sections.items()}
     for d in cfg['departments']:
         name = d.get('name', '') if isinstance(d, dict) else ''
-        if (not isinstance(name, str) or not re.fullmatch(r'[가-힣A-Za-z0-9·() _-]{1,48}', name)
+        if (not isinstance(name, str) or not re.fullmatch(r'[가-힣A-Za-z0-9·ㆍ•∙⋅・() _-]{1,48}', name)
                 or name != name.strip() or name.casefold() in names
                 or re.fullmatch(r'(?i)con|prn|aux|nul|(?:com|lpt)\d', name)):
             raise ValueError('부서명이 중복되거나 파일 이름으로 쓸 수 없습니다.')

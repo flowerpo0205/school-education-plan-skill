@@ -1,5 +1,5 @@
 {
-  "_설명": "가상 예시. dept_outline.py --names는 name과 aliases만 참고한다. AI가 차례와 본문을 읽고 E·G·H열을 채운 뒤 교사가 F열로 확정한다. 분할용 JSON이 필요하면 확정한 엑셀에서 --preview --json으로 만든다.",
+  "_설명": "가상 예시. dept_outline.py --names는 name과 aliases만 참고한다. AI가 차례와 본문을 읽고 구간 시작에만 E·G·H·J·K열을 채운 뒤 교사가 F열로 확정한다. 분할용 JSON이 필요하면 확정한 엑셀에서 --preview --json으로 만든다.",
   "_여러구간": "ranges에는 같은 구역도 반복해 원문 순서대로 적는다. end 문단은 제외한다. 한 부서에 단일 범위와 ranges를 함께 쓰지 않는다. 여러 구간을 담은 회신은 원문과 직접 대조한다.",
   "source_sha256": "",
   "confirmed": false,

@@ -15,7 +15,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
 from dept_hwpx import HEAD, ColorStyles, read_sections, save_book, sha, xml
-from dept_requests import APPROVED, MEMO, SENSITIVE, needs_memo, read_proposals
+from dept_requests import APPROVED, MEMO, blocked_reason, needs_memo, read_proposals
 from hwpx_edits import Memos, edit, passages
 
 COLUMNS = {
@@ -28,8 +28,8 @@ COLUMNS = {
 
 def classify(proposal, row):
     """중요도만 보고 승인하지 않는다. 메모 지시가 있으면 본문 교체보다 앞선다."""
-    if proposal['blocked'] or SENSITIVE.search('\n'.join(str(v) for v in proposal.values())):
-        row.update(status='보류', reason='개인정보 또는 수식·오류 확인 필요')
+    if reason := blocked_reason(proposal):
+        row.update(status='보류', reason=reason)
         for k in ('location', 'old', 'new', 'basis', 'owner', 'priority'):
             row[k] = ''
         return
@@ -197,6 +197,10 @@ def apply_changes(src, xlsx, dst, report, color='#FF0000'):
     save_book(src, dst, sections, head)
     write_changes(report, rows, dst, src)
     print(dict(Counter(row['status'] for row in rows)))
+    approved = sum(p['decision'].replace(' ', '') in APPROVED | {'메모', '판단필요'} for p in proposals)
+    done = sum(row['status'] in ('반영', '메모') for row in rows)
+    if approved != done:
+        print(f'경고: 승인·메모 지시 {approved}건 중 {done}건 처리. 변경목록에서 누락 사유를 확인하세요.')
     for row in rows:
         if row['status'] not in ('반영', '메모', '승인 대기'):
             print(row['id'], row['status'], row['reason'])
@@ -208,4 +212,6 @@ if __name__ == '__main__':
     for arg in ('src', 'xlsx', 'dst', 'report'):
         parser.add_argument(arg, type=Path)
     parser.add_argument('--color', default='#FF0000', help='변경 글자색 (#RRGGBB)')
-    apply_changes(**vars(parser.parse_args()))
+    results = apply_changes(**vars(parser.parse_args()))
+    if any(r['status'] not in ('반영', '메모', '승인 대기') for r in results):
+        raise SystemExit(1)

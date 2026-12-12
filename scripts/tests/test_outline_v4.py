@@ -62,7 +62,8 @@ def choose(src, marks=None, pages=None):
     outline.write_outline(src, dest, NAMES, pages=pages)
     wb = load_workbook(dest)
     rows = list(wb.active.values)
-    assert rows[0] == ('번호', '제목', '쪽', '구역/문단 위치', 'AI 후보 부서', '교사 확정', '판단 근거', '확신', '메모')
+    assert rows[0] == ('번호', '제목', '쪽', '구역/문단 위치', 'AI 후보 부서', '교사 확정', '판단 근거', '확신', '메모',
+                       '소속 확신', '시작 확신')
     assert all(row[4:8] == (None,) * 4 for row in rows[1:])
     data = {row[1]: row for row in rows[1:]}
     for title, name in (marks or {}).items():
