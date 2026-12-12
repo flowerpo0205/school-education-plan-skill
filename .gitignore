@@ -12,6 +12,8 @@ __pycache__/
 !requirements.txt
 *.json
 !examples/*.json
+!references/부서명사전.json
+*판단재료.md
 CLAUDE.md
 _작업기록.md
 01 원본/

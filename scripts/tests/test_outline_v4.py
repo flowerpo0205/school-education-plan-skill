@@ -62,8 +62,8 @@ def choose(src, marks=None, pages=None):
     outline.write_outline(src, dest, NAMES, pages=pages)
     wb = load_workbook(dest)
     rows = list(wb.active.values)
-    assert rows[0] == ('번호', '제목', '쪽', '구역/문단 위치', '후보 부서(자동 추정)', '부서(사람이 적는 칸)', '메모')
-    assert all(row[5] is None for row in rows[1:])
+    assert rows[0] == ('번호', '제목', '쪽', '구역/문단 위치', 'AI 후보 부서', '교사 확정', '판단 근거', '확신', '메모')
+    assert all(row[4:8] == (None,) * 4 for row in rows[1:])
     data = {row[1]: row for row in rows[1:]}
     for title, name in (marks or {}).items():
         wb.active.cell(data[title][0]+1, 6, name)
@@ -85,12 +85,12 @@ def test_detect_is_candidate_only_and_ignores_chapter_names(src):
 def test_outline_rows_and_no_implicit_selection(src, tmp_path):
     path, data = choose(src)
     assert data['Ⅰ. 설문 분석 12'][2] == 1
-    assert '차례' in data['Ⅰ. 설문 분석 12'][6]
+    assert '차례' in data['Ⅰ. 설문 분석 12'][8]
     for title in ('1) 물결팀', '2) 달빛부', '3 새싹팀'):
-        assert data[title][4] is None and '제외' in data[title][6]
-    assert data['01 물결팀'][2:5] == (6, '0/9', '물결부')
-    assert data['2. 달빛부'][2:5] == (7, '0/11', '달빛부')
-    assert '글상자' in data['3. 작은 바다 여행'][6]
+        assert data[title][4] is None and '제외' not in data[title][8]
+    assert data['01 물결팀'][2:5] == (6, '0/9', None)
+    assert data['2. 달빛부'][2:5] == (7, '0/11', None)
+    assert '글상자' in data['3. 작은 바다 여행'][8]
     assert '제1절 =기호와 숫자 3' in data
     with pytest.raises(ValueError, match='시작'):
         split(src, tmp_path/'목록.xlsx', path, tmp_path/'시험', trial=True)
@@ -208,7 +208,7 @@ def test_toc_table_and_outline_style(tmp_path):
     pack(path, {'mimetype': b'application/hwp+zip', HEAD: ser(head), 'Contents/section0.xml': ser(root)})
     _, data = choose(path)
     for entry in ('달빛부 12', '물결부 14'):
-        assert data[entry][4] is None and '차례' in data[entry][6]
+        assert data[entry][4] is None and '차례' in data[entry][8]
     assert '함께 그리기' in data
 
 
@@ -217,7 +217,7 @@ def test_one_paragraph_two_titles_cannot_split_inside(src, tmp_path):
     path = tmp_path/'두표제.hwpx'
     rewrite(src, path, 'Contents/section0.xml', lambda root: table(root[9].find(P+'run'), '3. 새싹팀'))
     config, rows = choose(path, {**MARKS, '3. 새싹팀': '새싹팀'})
-    assert '같은 문단' in rows['3. 새싹팀'][6]
+    assert '같은 문단' in rows['3. 새싹팀'][8]
     with pytest.raises(ValueError, match='겹'):
         split(path, tmp_path/'목록.xlsx', config, tmp_path/'시험', trial=True)
 
@@ -304,8 +304,9 @@ def test_hwp_and_pdf_page_sources(src, tmp_path, monkeypatch):
     dept_outline.main([str(src), str(path), '--hwp'])
     wb = load_workbook(path)
     row = next(r for r in wb.active.values if r[1] == '01 물결팀')
-    assert row[2] == 3 and '한글 대조' in row[6]
+    assert row[2] == 3 and '한글 대조' in row[8]
     wb.close()
+    assert '한글 대조' in (tmp_path/'한글_판단재료.md').read_text(encoding='utf-8')
 
     pdf, other, dest = tmp_path/'판.pdf', tmp_path/'다른판.hwpx', tmp_path/'대조.xlsx'
     with fitz.open() as doc:
@@ -316,8 +317,9 @@ def test_hwp_and_pdf_page_sources(src, tmp_path, monkeypatch):
     dept_outline.main([str(other), str(dest), '--pdf', str(pdf)])
     wb = load_workbook(dest)
     row = next(r for r in wb.active.values if r[1] == '1. Test Activity')
-    assert row[2] == 2 and 'PDF 대조' in row[6]
+    assert row[2] == 2 and 'PDF 대조' in row[8]
     wb.close()
+    assert 'PDF 대조' in (tmp_path/'대조_판단재료.md').read_text(encoding='utf-8')
 
 
 def test_toc_entry_without_leaders_and_short_first_cell(tmp_path):
@@ -338,7 +340,7 @@ def test_toc_entry_without_leaders_and_short_first_cell(tmp_path):
     wb.close()
 
 
-def test_separate_chapter_number_resets_filter_and_retains_unlisted_titles(tmp_path):
+def test_separate_chapter_number_and_unlisted_titles_remain_visible(tmp_path):
     root = ET.Element(S+'sec')
     for label in ('Ⅰ. 통계', '1. 물결팀', 'Ⅱ', '운영 계획', '물결팀', '은하수부'):
         paragraph(root, label)
@@ -347,5 +349,6 @@ def test_separate_chapter_number_resets_filter_and_retains_unlisted_titles(tmp_p
                 'Contents/section0.xml': ser(root)})
     _, data = choose(path)
     assert data['1. 물결팀'][4] is None
-    assert data['물결팀'][4] == '물결부'
+    assert data['물결팀'][4] is None
+    assert (tmp_path/'부서범위_판단재료.md').read_text(encoding='utf-8').count('학교 목록 · 물결부 (100점)') == 2
     assert 'Ⅱ' in data and data['은하수부'][4] is None

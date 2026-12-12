@@ -1,4 +1,4 @@
-"""부서범위_고르기.xlsx를 만들고 사람이 표시한 시작점으로만 범위를 미리 본다."""
+"""판단재료와 빈 선택표를 만들고 교사가 확정한 F열로만 범위를 미리 본다."""
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
@@ -12,15 +12,21 @@ import zipfile
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 
-from dept_detect import compact, outline_rows
+from dept_detect import compact
+from dept_evidence import evidence_path, evidence_rows, markdown
 from dept_hwpx import HEAD, P, dump, load, read_sections, sha, xml
 from dept_ranges import spans, validate
+from hwp_com import check_outputs
 
 
-COLUMNS = ('번호', '제목', '쪽', '구역/문단 위치', '후보 부서(자동 추정)', '부서(사람이 적는 칸)', '메모')
+V4_COLUMNS = ('번호', '제목', '쪽', '구역/문단 위치', '후보 부서(자동 추정)', '부서(사람이 적는 칸)', '메모')
+COLUMNS = (*V4_COLUMNS[:4], 'AI 후보 부서', '교사 확정', '판단 근거', '확신', '메모')
 SHEET = '부서범위'
 STOP = '끝'
+KEEP = '유지'
+CONFIDENCE = ('높음', '중간', '낮음')
 
 
 def layout_pages(sections):
@@ -92,12 +98,15 @@ def fingerprint(rows, metadata):
 
 
 def write_outline(src, dest, names=None, pages=None, origin='한글'):
+    evidence = evidence_path(dest)
+    check_outputs([dest, evidence])
     with zipfile.ZipFile(src) as z:
         sections = read_sections(z)
-        rows = outline_rows(sections, xml(z, HEAD), names)
+        rows, paragraphs = evidence_rows(sections, xml(z, HEAD), names)
     if not rows:
         raise ValueError('문단이 없습니다. 작업본을 확인하세요.')
     starts, total, anchors = page_index(sections, rows, pages)
+    page_numbers = {pos: page_at(starts, *pos) for pos in paragraphs}
     roster = [dict(name=d['name'], aliases=d.get('aliases', [])) for d in names or []]
     source = origin if pages is not None else 'XML 추정'
     metadata = dict(source_sha256=sha(src), roster=roster, page_starts=starts,
@@ -106,38 +115,44 @@ def write_outline(src, dest, names=None, pages=None, origin='한글'):
     ws = wb.active
     ws.title = SHEET
     ws.append(COLUMNS)
-    for i, width in enumerate([8, 44, 8, 19, 23, 24, 48], 1):
+    for i, width in enumerate([8, 38, 8, 19, 22, 22, 52, 12, 42], 1):
         ws.column_dimensions[get_column_letter(i)].width = width
         cell = ws.cell(1, i)
         cell.fill = PatternFill('solid', fgColor='08745C' if i == 6 else '213F5B')
         cell.font = Font(color='FFFFFF', bold=True)
     ws.row_dimensions[1].height = 25
     ws.freeze_panes = 'C2'
+    levels = DataValidation(type='list', formula1='"' + ','.join(CONFIDENCE) + '"',
+                            allow_blank=True, showErrorMessage=True, error='높음, 중간, 낮음 중 선택하세요.')
+    ws.add_data_validation(levels)
+    levels.add(f'H2:H{len(rows)+1}')
     counts = Counter((r['sec'], r['top']) for r in rows)
     fixed = []
     for n, r in enumerate(rows, 1):
         pos = r['sec'], r['top']
         notes = [r['source'], source+' 대조' if pos in anchors else '쪽 추정']
-        if r.get('excluded'):
-            notes.append('후보 제외')
         if counts[pos] > 1:
             notes.append('같은 문단 전체 포함 · 한 행만 표시')
-        fixed.append([n, r['title'], page_at(starts, *pos), '%d/%d' % pos, r['candidate'] or None])
-        ws.append([*fixed[-1], None, ' · '.join(notes)])
+        r['note'] = ' · '.join(notes)
+        fixed.append([n, r['title'], page_numbers[pos], '%d/%d' % pos])
+        ws.append([*fixed[-1], None, None, None, None, r['note']])
         for column in range(1, len(COLUMNS)+1):
             cell = ws.cell(n+1, column)
             if isinstance(cell.value, str):
                 cell.data_type = 's'
             cell.alignment = Alignment(vertical='center', wrap_text=True)
         ws.cell(n+1, 6).fill = PatternFill('solid', fgColor='D7F5EA')
-        if r['candidate']:
-            ws.cell(n+1, 5).fill = PatternFill('solid', fgColor='FFF0BD')
+        for column in (5, 7, 8):
+            ws.cell(n+1, column).fill = PatternFill('solid', fgColor='FFF0BD')
     ws.auto_filter.ref = ws.dimensions
     guide = wb.create_sheet('작성 안내')
     guide.column_dimensions['A'].width = 106
-    for line in ('F열의 초록색 칸에만 입력하세요. 노란색 E열은 이름을 추정한 결과입니다.',
-                 '한글에서 본문을 찾고 부서가 시작하는 행에 부서명을 적으세요. 차례의 쪽 표기와 구별하세요.',
-                 '빈칸은 앞 부서에 이어집니다. 공통 부분이나 부록의 첫 행에 끝을 쓰면 그 행부터 빠집니다.',
+    for line in (f'AI는 {evidence.name}의 차례와 각 제목 뒤 본문을 먼저 읽으세요. 번호는 A열과 같습니다.',
+                 'AI가 E열 후보 부서 또는 끝, G열 근거(쪽·제목·핵심어), H열 확신(높음·중간·낮음)을 함께 씁니다.',
+                 '교사는 H열 중간·낮음만 필터로 확인하고 초록색 F열에 부서명, 끝 또는 유지를 씁니다.',
+                 '높음은 교사가 일괄 승인한 뒤 AI가 E열 값을 빈 F열에 옮깁니다. 모든 후보의 F열을 채우세요.',
+                 'F열만 범위를 정합니다. 유지는 새 경계를 거절합니다. 후보 없는 빈 행과 같이 앞 구간이 이어집니다.',
+                 '공통 부분이나 부록의 첫 행에 끝을 쓰면 그 행부터 빠집니다. 빠진 시작은 F열에 직접 추가하세요.',
                  '부서가 다시 나오면 같은 이름을 적으세요. 마지막 부서는 끝 표시가 없으면 문서 끝까지 포함합니다.',
                  '쪽은 표지부터 1, 구역/문단은 0부터 셉니다. 쪽 추정 표시는 한글에서 확인하세요.',
                  '같은 위치의 제목은 함께 나뉩니다. 그림만 있는 앞 문단도 필요하면 그 행에서 시작하세요.',
@@ -145,16 +160,35 @@ def write_outline(src, dest, names=None, pages=None, origin='한글'):
         guide.append([line])
     internal = wb.create_sheet('기준')
     internal.sheet_state = 'hidden'
-    internal.append(['v4', fingerprint(fixed, metadata)])
+    internal.append(['v5', fingerprint(fixed, metadata)])
     # 큰 문서에서도 한 셀의 글자 수 제한을 넘지 않게 나눈다.
     raw = json.dumps(metadata, ensure_ascii=False)
     for i in range(0, len(raw), 16000):
         internal.append([raw[i:i+16000]])
         internal.cell(internal.max_row, 1).data_type = 's'
-    with dest.open('xb') as output:
-        wb.save(output)
-    wb.close()
-    print(f'{dest.name} · {len(rows)}행 · {source} · 쪽 추정 {len(counts)-len(anchors)}곳. F열에 시작 부서명 또는 끝을 적으세요.')
+    try:
+        material = markdown(rows, paragraphs, page_numbers, metadata)
+        with dest.open('xb') as output:
+            wb.save(output)
+        with evidence.open('x', encoding='utf-8') as output:
+            output.write(material)
+    finally:
+        wb.close()
+    print(f'{dest.name} · {len(rows)}행 · {source} · 쪽 추정 {len(counts)-len(anchors)}곳.')
+    print(f'AI가 {evidence.name} 파일을 읽고 E·G·H열에 제안하면 교사가 F열로 확정하세요.')
+
+
+def decision(cells, n):
+    values = [c.value for c in cells[4:8]]
+    if any(v is not None and not isinstance(v, str) for v in values):
+        raise ValueError(f'{n}행 E~H열은 글자로 적으세요.')
+    candidate, confirmed, reason, level = [(v or '').strip() for v in values]
+    if candidate or reason or level:
+        if not candidate or not reason or level not in CONFIDENCE:
+            raise ValueError(f'{n}행 AI 후보 부서·판단 근거·확신(높음/중간/낮음)을 모두 적으세요.')
+        if not confirmed:
+            raise ValueError(f'{n}행 {level} 후보가 미확정입니다. F열에 부서명, 끝 또는 유지를 적으세요.')
+    return candidate, '' if confirmed == KEEP else confirmed
 
 
 def read_marks(path):
@@ -163,24 +197,31 @@ def read_marks(path):
         internal = wb['기준']
         metadata = json.loads(''.join(r[0] for r in internal.iter_rows(min_row=2, values_only=True)))
         rows = iter(wb[SHEET].rows)
-        if tuple(c.value for c in next(rows, ())) != COLUMNS or internal['A1'].value != 'v4':
+        version = internal['A1'].value
+        if tuple(c.value for c in next(rows, ())) != {'v4': V4_COLUMNS, 'v5': COLUMNS}.get(version):
             raise ValueError('부서범위_고르기.xlsx의 열 제목을 확인하세요.')
-        fixed, marks = [], []
+        fixed, marks, suggestions = [], [], set()
         for n, cells in enumerate(rows, 2):
-            if any(c.data_type in ('f', 'e') for c in cells[:6]):
+            if any(c.data_type in ('f', 'e') for c in cells):
                 raise ValueError(f'{n}행에 수식·오류가 있습니다. 부서명을 글자로 적으세요.')
-            fixed.append([c.value for c in cells[:5]])
-            value = cells[5].value
-            if value is not None and str(value).strip():
-                marks.append((cells[3].value, str(value).strip()))
+            if version == 'v4':
+                fixed.append([c.value for c in cells[:5]])
+                candidate, value = cells[4].value, str(cells[5].value or '').strip()
+            else:
+                fixed.append([c.value for c in cells[:4]])
+                candidate, value = decision(cells, n)
+            if candidate and candidate != STOP:
+                suggestions.add(candidate)
+            if value:
+                marks.append((cells[3].value, value))
         if fingerprint(fixed, metadata) != internal['B1'].value:
-            raise ValueError('번호·제목·쪽·위치·후보나 행 순서가 바뀌었습니다. 새 선택표의 F열만 채우세요.')
+            raise ValueError('번호·제목·쪽·위치나 행 순서가 바뀌었습니다. 새 선택표에서 다시 확인하세요.')
     finally:
         wb.close()
     if not marks or not any(name != STOP for _, name in marks):
         raise ValueError('F열의 시작 행에 부서명을 적으세요. 후보만으로는 나누지 않습니다.')
     if not metadata['roster']:
-        metadata['expected_names'] = sorted({r[4] for r in fixed if r[4]})
+        metadata['expected_names'] = sorted(suggestions)
     return metadata, [(tuple(map(int, pos.split('/'))), name) for pos, name in marks]
 
 
@@ -320,13 +361,12 @@ def main(argv=None):
         if args.json or args.parts or path.suffix.lower() != '.xlsx':
             ap.error('새 선택표는 .xlsx로 지정하세요. --json과 --parts는 --preview와 함께 씁니다.')
         names = load(args.names)['departments'] if args.names else None
-        if path.exists() or path.is_symlink():
-            raise FileExistsError
+        check_outputs([path, evidence_path(path)])
         if args.hwp:
             from hwp_com import publish, run_timed
             with TemporaryDirectory(dir=path.parent) as tmp:
                 run_timed(hwp_outline, (args.src, Path(tmp)/path.name, names), args.timeout)
-                publish(Path(tmp), [path])
+                publish(Path(tmp), [path, evidence_path(path)])
         elif args.pdf:
             import fitz
             with fitz.open(args.pdf) as pdf:

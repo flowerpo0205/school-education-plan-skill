@@ -1,4 +1,4 @@
-"""차례·큰 제목과 부서명 후보만 찾는다. 분할 범위는 dept_outline.py에서 사람이 지정한다."""
+"""v4 호환용 후보 JSON. v5에서는 글자와 제목 추출만 공유하고 후보를 추정하지 않는다."""
 import argparse
 from pathlib import Path
 import re
@@ -33,36 +33,56 @@ def visible(node):
                                          for a in node.iterancestors())
 
 
-def fragments(p, sizes, toc=False):
-    """같은 문단의 독립된 글상자, 표 첫 행의 셀과 본문을 각각 읽는다."""
-    groups = {}
+def paragraph_parts(p, sizes):
+    """문단 안 글상자와 표까지 원문 순서대로 읽는다. 같은 셀의 본문도 제목과 구분한다."""
+    groups = []
+    previous = None
     for t in p.iter(P+'t'):
         if not visible(t):
             continue
-        parent = next((a for a in t.iterancestors() if a.tag in (P+'tc', P+'drawText')), p)
+        para = next(t.iterancestors(P+'p'))
         run = next(t.iterancestors(P+'run'), None)
         height = sizes.get(run.get('charPrIDRef'), 0) if run is not None else 0
-        # 글상자 안에서 제목과 담당 표시가 서로 다른 문단인 경우를 구분한다.
-        key = next(t.iterancestors(P+'p')) if parent.tag == P+'drawText' else parent
-        strings, size = groups.setdefault(key, ([], 0))
-        strings.append((t.text or '') + ''.join(' ' + (token.tail or '') for token in t))
-        groups[key] = strings, max(size, height)
+        if para is not previous:
+            key = next((a for a in t.iterancestors() if a.tag in (P+'tc', P+'drawText')), p)
+            groups.append((para if key.tag == P+'drawText' else key, [], 0))
+            previous = para
+        key, strings, size = groups[-1]
+        strings.append(t.text or '')
+        for token in t:
+            # 한 칸 안에서도 강제 줄바꿈 뒤에 담당·본문이 이어질 수 있다.
+            if token.tag == P+'lineBreak':
+                groups[-1] = key, strings, max(size, height)
+                strings, size = [], 0
+                groups.append((key, strings, size))
+            else:
+                strings.append(' ')
+            strings.append(token.tail or '')
+        groups[-1] = key, strings, max(size, height)
+    return [(key, ' '.join(''.join(strings).split()), size) for key, strings, size in groups]
+
+
+def fragments(p, parts, toc=False):
+    """제목과 함께 그 뒤의 본문을 읽기 시작할 조각 번호를 돌려준다."""
 
     # 차례가 표로 만들어졌으면 제목과 인쇄 쪽이 다른 칸에 놓이기도 한다.
     contents = {}
     if toc:
-        for key, (strings, _) in groups.items():
+        for i, (key, text, _) in enumerate(parts):
             if key.tag == P+'tc':
-                contents.setdefault(key.getparent(), []).append(''.join(strings).strip())
+                contents.setdefault(key.getparent(), []).append((i, text))
     prefix = {}
-    for key, (strings, size) in groups.items():
-        title = ''.join(strings).strip()
+    seen = set()
+    for i, (key, title, size) in enumerate(parts):
         if key.tag == P+'tc':
             row = key.getparent()
-            if row in contents and re.fullmatch(r'\d{1,4}\s*쪽?', contents[row][-1]):
-                if key is row.find(P+'tc'):
-                    yield ' '.join(contents[row]), '차례', size
+            if row in contents and re.fullmatch(r'\d{1,4}\s*쪽?', contents[row][-1][1]):
+                if i == contents[row][0][0]:
+                    yield ' '.join(s for _, s in contents[row]), '차례', size, contents[row][-1][0]+1
                 continue
+            if not title or key in seen:
+                continue
+            seen.add(key)
             if row.tag == P+'tr' and row.getparent().find(P+'tr') is not row:
                 # 차례 표에는 둘째 행 이후에도 쪽 번호가 딸린 표제가 있다.
                 if not TOC_LINE.search(title):
@@ -75,8 +95,8 @@ def fragments(p, sizes, toc=False):
             source = '표 첫 행 첫 칸' if key is row.find(P+'tc') else '표 첫 행'
         else:
             source = '본문' if key is p else '글상자'
-        if title and len(compact(title)) <= 80 and not title.isdecimal():
-            yield title, source, size
+        if title and not title.isdecimal():
+            yield title, source, size, i+1
 
 
 def name_lookup(names):
@@ -109,7 +129,9 @@ def scan_section(root, sec, sizes, lookup, state=None, styles=None):
                    and not any(visible(n) for n in p.iter(P+'tbl')))
         if picture:
             rows.append(dict(sec=sec, top=top, title='[그림]', source='표지 확인', candidate=''))
-        for raw, source, size in fragments(p, sizes, toc_style or state.get('toc')):
+        for raw, source, size, _ in fragments(p, paragraph_parts(p, sizes), toc_style or state.get('toc')):
+            if len(compact(raw)) > 80:
+                continue
             title = compact(raw)
             ch = CHAPTER.match(raw)
             number, label, original = label_parts(raw)
