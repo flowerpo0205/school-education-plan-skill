@@ -9,7 +9,9 @@
 import sys, re, copy, json, zipfile, datetime as dt
 from collections import OrderedDict, Counter
 import openpyxl
+from functools import partial
 from lxml import etree
+from hwpx_lines import set_cell as fill_cell
 P = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
 src, dst, xlsx, cfgf = sys.argv[1:5]
 cfg = json.load(open(cfgf, encoding='utf-8'))
@@ -55,13 +57,7 @@ def tcs(tr): return {int(tc.find(P + 'cellAddr').get('colAddr')): tc for tc in t
 def row_h(tr):
     one = [tc for tc in tr.findall(P + 'tc') if tc.find(P + 'cellSpan').get('rowSpan') == '1']
     return min(int(tc.find(P + 'cellSz').get('height')) for tc in one) if one else 0
-def set_cell(tc, text):
-    ps = [p for p in tc.iter(P + 'p') if p.find('.//' + P + 'p') is None]
-    ts = list(ps[0].iter(P + 't')) or [etree.SubElement(ps[0].find(P + 'run'), P + 't')]
-    ts[0].text = text
-    for t in ts[1:]: t.text = ''
-    for p in ps[1:]: p.getparent().remove(p)
-    for la in ps[0].findall(P + 'linesegarray'): ps[0].remove(la)
+set_cell = partial(fill_cell, head=etree.fromstring(z.read('Contents/header.xml')))
 
 for T in cfg['tables']:
     s_ = T['sem']; tbl = tops[T['top']].find('.//' + P + 'tbl'); trs = tbl.findall(P + 'tr'); hdr = T.get('header_rows', 3)
@@ -75,6 +71,7 @@ for T in cfg['tables']:
     for m, wl in groups.items():
         for k, w in enumerate(wl):
             tr = copy.deepcopy(T_start if k == 0 else T_cont); cells = tcs(tr)
+            tbl.append(tr)  # 공통 안 여백을 참조할 수 있게 표에 먼저 연결한다.
             for tc in tr.findall(P + 'tc'): tc.find(P + 'cellAddr').set('rowAddr', str(r))
             if k == 0:
                 for c in (COL['month'], COL['month_days']):
@@ -86,8 +83,9 @@ for T in cfg['tables']:
             for g in range(G):
                 set_cell(cells[COL['grade0'] + 2 * g], str(w['days'])); set_cell(cells[COL['grade0'] + 2 * g + 1], str(w['per'][g]))
             set_cell(cells[COL['event']], w['ev'])
-            tbl.append(tr); r += 1
+            r += 1
     for tr, lab in zip(tot, T['total_labels']):
+        tbl.append(tr)
         cells = tcs(tr); t = totals[lab]
         wd = wd_counts(1) if lab.startswith('1') else wd_counts(2) if lab.startswith('2') else \
             [str(int(a) + int(b)) for a, b in zip(wd_counts(1), wd_counts(2))]
@@ -96,13 +94,13 @@ for T in cfg['tables']:
             set_cell(cells[COL['grade0'] + 2 * g], str(t['days'])); set_cell(cells[COL['grade0'] + 2 * g + 1], f"{t['per'][g]:,}")
         if lab in cfg.get('vacation_notes', {}): set_cell(cells[COL['event']], cfg['vacation_notes'][lab])
         for tc in tr.findall(P + 'tc'): tc.find(P + 'cellAddr').set('rowAddr', str(r))
-        tbl.append(tr); r += 1
+        r += 1
     tbl.set('rowCnt', str(r))
     tbl.find(P + 'sz').set('height', str(header_h + rowh * len(weeks[s_]) + sum(row_h(tr) for tr in tot)))
     print(f"{s_}학기 표: 주 {len(weeks[s_])}행, 전체 {r}행")
 
 def ser(el): return etree.tostring(el, xml_declaration=True, encoding='UTF-8', standalone=True)
-with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zo:
+with zipfile.ZipFile(dst, 'x', zipfile.ZIP_DEFLATED) as zo:
     for info in z.infolist():
         d = ser(root) if info.filename == f"Contents/section{cfg['section']}.xml" else z.read(info.filename)
         zo.writestr(info, d, compress_type=zipfile.ZIP_STORED if info.filename == 'mimetype' else zipfile.ZIP_DEFLATED)

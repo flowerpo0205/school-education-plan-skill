@@ -1,9 +1,12 @@
-"""0단계 도구 점검. 설치하거나 한글·kordoc을 실행하지 않는다."""
+"""0단계 도구 점검. --probe를 지정할 때만 한글로 임시 한 쪽의 변환을 시험한다."""
+import argparse
 from importlib import import_module
 import os
 from pathlib import Path
 import shutil
 import sys
+
+from convert import FALLBACK, probe
 
 
 def check_python(windows):
@@ -77,19 +80,39 @@ def check_optional():
         print('  자세한 설정은 README.md의 필요한 도구 절을 보세요.')
 
 
-def main():
+def main(argv=()):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--probe', action='store_true', help='한글로 가상 HWP를 만들고 변환 저장 후 다시 열기')
+    parser.add_argument('--timeout', type=int, default=30, help='시험 제한 시간(초, 기본 30)')
+    args = parser.parse_args(argv)
+    if args.timeout <= 0:
+        parser.error('제한 시간은 양의 정수(초)로 지정하세요.')
     windows = sys.platform == 'win32'
     packages_ok = check_python(windows)
     registered = windows and hwp_registered()
     if registered:
         print('[확인] 한글 COM 등록 확인. 실제 문서 열림은 dept_check.py로 따로 확인하세요.')
+        if not args.probe:
+            print('  저장까지 시험하려면 python scripts/check_env.py --probe --timeout 30 을 실행하세요.')
     else:
         print('[필수] Windows 한컴오피스 한글의 COM 등록을 확인할 수 없습니다.')
         print('  convert.py 실행과 최종 쪽 확인은 한글이 설치된 Windows PC에서 진행하세요.')
-        print('  HWP 사본 변환은 README.md의 kordoc 예시를 참고하세요.')
+        print(FALLBACK)
     check_optional()
+    if args.probe and registered:
+        if not packages_ok:
+            print('[보류] 필수 패키지를 점검한 뒤 --probe를 다시 실행하세요.')
+            return 1
+        print('[시험] 한글에서 가상 문서 한 쪽을 HWP로 저장하고 HWPX로 변환합니다.', flush=True)
+        try:
+            probe(args.timeout)
+        except OSError as exc:
+            print('[실패]', exc)
+            print(FALLBACK)
+            return 1
+        print('[확인] 한글 경로 열기·TEXT/HWPX 저장·다시 열기·한 쪽 본문·종료 확인.')
     return 0 if packages_ok and registered else 1
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

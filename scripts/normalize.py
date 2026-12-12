@@ -7,11 +7,12 @@
  - 본문(표 밖): 10~12pt -> 11pt, 줄간격 PERCENT -> 160
  - 표 안: 9.5~13pt -> 9pt, 줄간격 PERCENT 130 초과 -> 130 (작은 글자는 유지)
  - charPr/paraPr 는 복제해서 목록 맨 끝에 추가 (한글은 위치로 참조)
- - 바뀐 문단의 linesegarray 제거 (그림 문단 제외)
+ - 바뀐 문단의 줄 정보를 다시 계산 (개체만 있는 문단 제외)
  - 글상자(drawText) 안 문단은 제외: 고정 크기라 글씨가 커지면 잘림
 """
 import sys, zipfile, copy, collections
 from lxml import etree
+from hwpx_lines import clear_lines
 
 NS = {'hh': 'http://www.hancom.co.kr/hwpml/2011/head',
       'hp': 'http://www.hancom.co.kr/hwpml/2011/paragraph'}
@@ -101,16 +102,16 @@ for sec, start, end in scopes:
                 pid = p.get('paraPrIDRef'); npid = clone_pp(pid, 'table' if in_tbl else 'body')
                 if npid != pid:
                     p.set('paraPrIDRef', npid); changed = True; stats['para_ls'] += 1
-            has_pic = p.find('.//hp:pic', NS) is not None or p.find('.//hp:tbl', NS) is not None
-            if changed and not has_pic:
-                for la in p.findall('hp:linesegarray', NS): p.remove(la); stats['lineseg_removed'] += 1
+            if changed and p.find('hp:run/hp:t', NS) is not None:
+                clear_lines(p, head)
+                stats['lineseg_updated'] += 1
 cpl.set('itemCnt', str(len(cpl))); ppl.set('itemCnt', str(len(ppl)))
 print(dict(stats), '새 charPr', len(cpl) - len(cps), '새 paraPr', len(ppl) - len(pps))
 
 def ser(el):
     return etree.tostring(el, xml_declaration=True, encoding='UTF-8', standalone=True)
 
-with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
+with zipfile.ZipFile(dst, 'x', zipfile.ZIP_DEFLATED) as zout:
     for info in zin.infolist():
         data = zin.read(info.filename)
         if info.filename == 'Contents/header.xml': data = ser(head)

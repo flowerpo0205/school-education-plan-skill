@@ -1,34 +1,38 @@
-# -*- coding: utf-8 -*-
-"""문장 고치기: 문단 전체 글에서 old를 new로 바꾸고, 문단 글을 첫 조각에 모은 뒤 linesegarray를 지운다.
-run이 여러 조각으로 쪼개진 문장도 고칠 수 있다(조각마다 글자 모양이 다르면 첫 조각 모양이 된다).
+"""본문·셀 문장을 순서대로 교체한다. 탭·줄바꿈·표를 넘어 이어 붙이지 않는다.
 사용: python sentence_fix.py 입력.hwpx 출력.hwpx fixes.json
-fixes.json: [{"old": "가상 지침 제1호", "new": "가상 지침 제2호"}, ...]  (examples/fixes.json)
-- old가 한 번도 안 나오면 경고를 낸다. 확인 안 된 고시 번호는 지어내지 말고 빼 둔다.
+교체 규칙은 examples/fixes.json을 참고한다. 같은 문구는 모두 바뀐다.
 """
-import sys, zipfile, re, json
-from lxml import etree
-P = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
-src, dst, fx = sys.argv[1:4]
-fixes = json.load(open(fx, encoding='utf-8'))
-z = zipfile.ZipFile(src); secs = {}; hits = {f['old']: 0 for f in fixes}
-for n in sorted(x for x in z.namelist() if re.match(r'Contents/section\d+\.xml', x)):
-    root = etree.fromstring(z.read(n)); secs[n] = root
-    for p in root.iter(P + 'p'):
-        if p.find('.//' + P + 'p') is not None: continue
-        ts = list(p.iter(P + 't'))
-        if not ts: continue
-        full = ''.join(t.text or '' for t in ts); new = full
-        for f in fixes:
-            if f['old'] in new: new = new.replace(f['old'], f['new']); hits[f['old']] += 1
-        if new != full:
-            ts[0].text = new
-            for t in ts[1:]: t.text = ''
-            for la in p.findall(P + 'linesegarray'): p.remove(la)
-            print('고침:', new[:80])
-for k, v in hits.items():
-    if not v: print('경고: 못 찾음 →', k)
-def ser(el): return etree.tostring(el, xml_declaration=True, encoding='UTF-8', standalone=True)
-with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zo:
-    for info in z.infolist():
-        d = ser(secs[info.filename]) if info.filename in secs else z.read(info.filename)
-        zo.writestr(info, d, compress_type=zipfile.ZIP_STORED if info.filename == 'mimetype' else zipfile.ZIP_DEFLATED)
+import argparse
+from pathlib import Path
+import zipfile
+
+from dept_hwpx import HEAD, ColorStyles, load, read_sections, save_book, xml
+from hwpx_edits import edit, passages
+
+
+def fix(src, dst, rules):
+    if any(not r['old'] or not all(isinstance(s, str) and not set(s).intersection('\r\n\t')
+                                   for s in (r['old'], r['new'])) for r in rules):
+        raise ValueError('한 줄의 원문과 교체 문구를 적으세요.')
+    with zipfile.ZipFile(src) as z:
+        sections = read_sections(z)
+        styles = ColorStyles(xml(z, HEAD))
+    hits = [0] * len(rules)
+    for part in passages(sections):
+        value = part.text
+        for i, rule in enumerate(rules):
+            hits[i] += value.count(rule['old'])
+            value = value.replace(rule['old'], rule['new'])
+        if value != part.text:
+            edit(part, [(0, len(part.text), dict(status='치환', new=value))], styles, None)
+    save_book(src, dst, sections)
+    for i, count in enumerate(hits, 1):
+        print(i, '번 규칙', f'{count}곳' if count else '경고: 못 찾음')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ('src', 'dst', 'rules'):
+        parser.add_argument(arg, type=Path)
+    args = parser.parse_args()
+    fix(args.src, args.dst, load(args.rules))

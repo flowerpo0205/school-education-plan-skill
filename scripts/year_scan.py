@@ -1,39 +1,69 @@
 # -*- coding: utf-8 -*-
-"""문서 속 모든 연도 표기(20xx)를 위치·앞뒤 문맥·쪽과 함께 뽑는다.
+"""연도(2020~2049)를 위치·앞뒤 문맥·쪽과 함께 뽑는다.
 사용: python year_scan.py 문서.hwpx 문서.pdf years.json [docmap.json]
-- docmap.json(선택): 장 경계. examples/docmap.json 참고.
-- 번호(i)는 year_plan.py·year_apply.py가 같은 순서로 쓴다. 문서를 고친 뒤에는 다시 스캔할 것.
+PDF 자리에 - 를 쓰면 쪽 번호를 미확인 상태로 둔다.
+문서를 고친 뒤에는 다시 스캔하고 번호와 셀 주소를 검토한다.
 """
-import sys, re, zipfile, json, fitz
-from lxml import etree
-P = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
+import argparse
+from collections import Counter
+from pathlib import Path
+import re
+import zipfile
+
+from dept_hwpx import dump, load, read_sections, sha
+from hwpx_edits import passages
+
 YEAR = re.compile(r'20[2-4]\d')
-hwpx, pdf, out = sys.argv[1:4]
-chapters = json.load(open(sys.argv[4], encoding='utf-8'))['chapters'] if len(sys.argv) > 4 else [[0, 0, '전체', 1]]
+LOCATION = ('sec', 'top', 'table_path', 'row', 'col', 'occurrence')
 
-z = zipfile.ZipFile(hwpx)
-pages = [re.sub(r'\s', '', p.get_text()) for p in fitz.open(pdf)]
-secs = sorted(int(m.group(1)) for n in z.namelist() for m in [re.match(r'Contents/section(\d+)\.xml', n)] if m)
 
-def chap(s, i):
-    cur = chapters[0]
-    for c in chapters:
-        if (s, i) >= (c[0], c[1]): cur = c
-    return cur
+def year_hits(parts):
+    """번호·셀 주소와 원문 위치를 스캔과 적용에서 같은 순서로 찾는다."""
+    counts = Counter()
+    for part in parts:
+        for match in YEAR.finditer(part.text):
+            key = (part.sec, part.top, part.table_path, part.row, part.col)
+            occurrence = (*key, match.group())
+            yield part, match, dict(zip(LOCATION, (*key, counts[occurrence]), strict=True))
+            counts[occurrence] += 1
 
-rows = []
-for s in secs:
-    root = etree.fromstring(z.read(f'Contents/section{s}.xml'))
-    for ti, top in enumerate(p for p in root if p.tag == P + 'p'):
-        for p in top.iter(P + 'p'):
-            if p.find('.//' + P + 'p') is not None: continue
-            t = ''.join(x.text or '' for x in p.iter(P + 't'))
-            for m in YEAR.finditer(t):
-                c = chap(s, ti)
-                key = re.sub(r'\s', '', t[max(0, m.start() - 8):m.end() + 12])
-                pg = next((n + 1 for n in range(c[3] - 1, len(pages)) if key in pages[n]), None)
-                rows.append(dict(i=len(rows), sec=s, top=ti, chap=c[2], year=m.group(0),
-                                 ctx=t[max(0, m.start() - 25):m.end() + 30].strip(), page=pg,
-                                 tbl=any(a.tag == P + 'tbl' for a in p.iterancestors())))
-json.dump(rows, open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=0)
-print(len(rows), '곳')
+
+def scan(hwpx, pdf, docmap=None):
+    chapters = load(docmap)['chapters'] if docmap else [[0, 0, '전체', 1]]
+    pages = []
+    if pdf != '-':
+        import fitz
+        with fitz.open(pdf) as doc:
+            pages = [re.sub(r'\s', '', p.get_text()) for p in doc]
+    digest = sha(hwpx)
+    with zipfile.ZipFile(hwpx) as z:
+        sections = read_sections(z)
+    rows = []
+    parts = passages(sections, include_auxiliary=True)
+    for part, m, location in year_hits(parts):
+        chapter = 0
+        for i, (sec, top, _, _) in enumerate(chapters):
+            if (sec, top) <= (part.sec, part.top):
+                chapter = i
+        _, _, name, first = chapters[chapter]
+        end = chapters[chapter+1][3]-1 if chapter+1 < len(chapters) else len(pages)
+        t = part.text
+        key = re.sub(r'\s', '', t[max(0, m.start()-8):m.end()+12])
+        hits = [n+1 for n in range(max(0, first-1), min(end, len(pages))) if key in pages[n]]
+        rows.append(dict(i=len(rows), **location, chap=name, year=m.group(),
+                         ctx=t[max(0, m.start()-25):m.end()+30].strip(),
+                         page=hits[0] if len(hits) == 1 else None, page_candidates=hits,
+                         tbl=bool(part.table_path), source_sha256=digest))
+    return rows
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('hwpx', type=Path)
+    parser.add_argument('pdf', help='같은 판의 PDF 또는 - (쪽 미확인)')
+    parser.add_argument('out', type=Path)
+    parser.add_argument('docmap', nargs='?', type=Path)
+    args = parser.parse_args()
+    rows = scan(args.hwpx, args.pdf, args.docmap)
+    dump(args.out, rows)
+    print(len(rows), '곳, 쪽 미확인', sum(row['page'] is None for row in rows), '곳')

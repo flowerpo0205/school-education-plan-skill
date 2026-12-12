@@ -57,6 +57,8 @@ class ComHelpersTests(unittest.TestCase):
         self.assertEqual(self.src.read_bytes(), b'original')
 
     def test_conversion_failure_and_retry(self):
+        # 같은 프로세스에서 모의 한글을 관찰한다. 시간 제한은 test_conversion_v3에서 확인한다.
+        self.enterContext(patch('convert.run_timed', side_effect=lambda job, args, seconds: job(*args)))
         src, out = self.src.with_suffix('.hwp'), self.folder / '변환'
         src.write_bytes(b'old')
 

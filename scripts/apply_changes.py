@@ -22,6 +22,7 @@ COLUMNS = {
     'id': '번호', 'status': '처리', 'location': '위치', 'sec': '구역', 'top': '최상위 문단',
     'old': '변경 전', 'new': '변경 후(메모는 제안)', 'basis': '근거', 'priority': '중요도',
     'owner': '담당 부서', 'marked': '색 표시 여부', 'color': '표시색', 'reason': '메모·사유',
+    'table_path': '표 경로', 'row': '행', 'col': '열',
 }
 
 
@@ -57,22 +58,31 @@ def locate(proposal, row, parts):
     if (sec or top) and not (sec.isdecimal() and top.isdecimal()):
         row.update(status='보류', reason='구역과 최상위 문단을 함께 숫자로 지정하세요.')
         return
+    path, r, c = (proposal.get(k, '') for k in ('table_path', 'row', 'col'))
+    if (path or r or c) and not (sec and r.isdecimal() and c.isdecimal()
+                                  and (not path or re.fullmatch(r'[0-9]+(?:/[0-9]+)*', path))):
+        row.update(status='보류', reason='셀은 구역·최상위 문단·행·열을 함께 쓰세요. 표 경로 예시 0 또는 0/1')
+        return
     hit = None
     for part in parts:
         if sec and (part.sec, part.top) != (int(sec), int(top)):
+            continue
+        if r and (part.row, part.col) != (int(r), int(c)):
+            continue
+        if path and part.table_path != path:
             continue
         i = part.text.find(row['old'])
         if i < 0:
             continue
         if hit or part.text.find(row['old'], i+1) >= 0:
-            row.update(status='중복', reason='현재 문장을 더 길게 쓰거나 구역·문단을 지정하세요.')
+            row.update(status='중복', reason='현재 문장을 늘리거나 구역·최상위 문단과 표 경로·행·열을 지정하세요.')
             return
         hit = (part, i)
     if not hit:
-        row.update(status='못 찾음', reason='위치·띄어쓰기·셀 경계·제어 문자를 확인하세요.')
+        row.update(status='못 찾음', reason='위치·띄어쓰기·표 경로·셀 주소·제어 문자를 확인하세요.')
         return
     part, start = hit
-    row.update(sec=part.sec, top=part.top)
+    row.update(sec=part.sec, top=part.top, table_path=part.table_path, row=part.row, col=part.col)
     return part, start
 
 
@@ -82,7 +92,7 @@ def process(proposals, sections, styles):
     pending, rows = defaultdict(list), []
     for proposal in proposals:
         row = {k: proposal.get(k, '') for k in COLUMNS}
-        row.update(sec=None, top=None)
+        row.update(sec=None, top=None, table_path='', row=None, col=None)
         rows.append(row)
         classify(proposal, row)
         if row['status'] in ('반영', '메모'):
@@ -126,7 +136,7 @@ def write_changes(path, rows, dst):
             if isinstance(cell.value, str):
                 cell.data_type = 's'
             cell.alignment = Alignment(wrap_text=True, vertical='top')
-    for i, width in enumerate((8, 12, 22, 8, 12, 36, 36, 28, 10, 15, 12, 12, 36), 1):
+    for i, width in enumerate((8, 12, 22, 8, 12, 36, 36, 28, 10, 15, 12, 12, 36, 14, 8, 8), 1):
         sheet.column_dimensions[get_column_letter(i)].width = width
         sheet.cell(1, i).font = Font(bold=True)
     sheet.freeze_panes = 'C2'
@@ -150,10 +160,15 @@ def read_changes(xlsx, src):
         if book['기준']['B1'].value != sha(src):
             raise ValueError('변경목록과 교육청 반영 작업본이 다릅니다.')
         data = book['변경목록'].iter_rows(values_only=True)
-        if next(data, None) != tuple(COLUMNS.values()):
+        # 좌표 열을 추가하기 전 발급한 목록도 원래 열과 해시를 모두 검사한다.
+        header = next(data, None)
+        columns = tuple(COLUMNS)
+        if header == tuple(COLUMNS.values())[:-3]:
+            columns = columns[:-3]
+        elif header != tuple(COLUMNS.values()):
             raise ValueError('변경목록의 열이 바뀌었습니다.')
-        rows = [{k: ('' if v is None and k not in ('sec', 'top') else v)
-                 for k, v in zip(COLUMNS, values, strict=True)} for values in data]
+        rows = [{k: ('' if v is None and k not in ('sec', 'top', 'row', 'col') else v)
+                 for k, v in zip(columns, values, strict=True)} for values in data]
         if digest(rows) != book['기준']['B2'].value:
             raise ValueError('변경목록이 바뀌었습니다. 반영목록에서 다시 작업하세요.')
         return rows

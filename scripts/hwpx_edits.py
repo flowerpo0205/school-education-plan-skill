@@ -1,4 +1,5 @@
 """HWPX 본문과 표 셀의 연속된 글자만 편집한다. 메모는 한글의 MEMO 필드를 쓴다."""
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -8,8 +9,19 @@ from lxml import etree as ET
 
 from dept_hwpx import P, clear_lines
 
-EXCLUDED = {P + tag for tag in ('header', 'footer', 'drawText', 'fieldBegin', 'footNote',
+EXCLUDED = {P + tag for tag in ('header', 'footer', 'masterPage', 'drawText', 'fieldBegin', 'footNote',
                                 'endNote', 'memo', 'hiddenComment')}
+
+
+@dataclass(frozen=True)
+class Slot:
+    """hp:t의 첫 글과 탭·줄바꿈 등 자식 요소 뒤쪽의 글을 구별해 저장한다."""
+    node: ET._Element
+    attr: str
+
+    @property
+    def text(self):
+        return getattr(self.node, self.attr)
 
 
 @dataclass(eq=False)
@@ -19,26 +31,75 @@ class Passage:
     para: ET._Element
     nodes: list
     text: str
+    table_path: str
+    row: int | None
+    col: int | None
 
 
-def passages(sections):
+def _table_paths(outer):
+    """최상위 문단 안의 바깥 표, 각 부모 표 안의 중첩 표를 각각 0부터 센다."""
+    paths = {}
+    counts = Counter()
+    for tbl in outer.iter(P+'tbl'):
+        parent = next(tbl.iterancestors(P+'tbl'), None)
+        prefix = paths[parent]+'/' if parent is not None else ''
+        paths[tbl] = prefix + str(counts[parent])
+        counts[parent] += 1
+    return paths
+
+
+def _address(para, paths):
+    tbl = next(para.iterancestors(P+'tbl'), None)
+    if tbl is None:
+        return '', None, None
+    cell = next(para.iterancestors(P+'tc'), None)
+    if cell is not None and next(cell.iterancestors(P+'tbl'), None) is tbl:
+        addr = cell.find(P+'cellAddr')
+        if addr is not None and all(addr.get(k, '').isdecimal() for k in ('rowAddr', 'colAddr')):
+            return paths[tbl], int(addr.get('rowAddr')), int(addr.get('colAddr'))
+    return paths[tbl], None, None
+
+
+def text_slots(node):
+    """hp:t 안의 제어 경계마다 None을 두고 글자를 복원할 자리를 반환한다."""
+    if node.text:
+        yield Slot(node, 'text')
+    for child in node:
+        yield None
+        if child.tail:
+            yield Slot(child, 'tail')
+
+
+def _slots(para):
+    for run in para.findall(P+'run'):
+        for node in run:
+            if node.tag == P+'t':
+                yield from text_slots(node)
+            else:
+                yield None
+    yield None
+
+
+def passages(sections, *, include_auxiliary=False):
     """다른 문단·셀·탭·개체를 넘어 문장이 이어지지 않게 한다."""
     for sec, root in sorted(sections.items()):
         for top, outer in enumerate(root.findall(P+'p')):
+            paths = _table_paths(outer)
+            starts = {}
             for para in outer.iter(P+'p'):
-                if any(a.tag in EXCLUDED for a in para.iterancestors()):
+                if not include_auxiliary and any(a.tag in EXCLUDED for a in para.iterancestors()):
                     continue
+                address = _address(para, paths)
                 nodes = []
-                for run in para.findall(P+'run'):
-                    for node in run:
-                        if node.tag == P+'t' and not len(node):
-                            if node.text:
-                                nodes.append(node)
-                        elif nodes:
-                            yield Passage(sec, top, para, nodes, ''.join(n.text for n in nodes))
-                            nodes = []
-                if nodes:
-                    yield Passage(sec, top, para, nodes, ''.join(n.text for n in nodes))
+                for slot in _slots(para):
+                    if slot is not None:
+                        nodes.append(slot)
+                    elif nodes:
+                        starts[nodes[0].node] = Passage(sec, top, para, nodes,
+                                                       ''.join(n.text for n in nodes), *address)
+                        nodes = []
+            # 표 앞·뒤에 직접 글이 있으면 실제 XML 순서대로 표 안의 문단을 사이에 둔다.
+            yield from [starts[n] for n in outer.iter() if n in starts]
 
 
 class Memos:
@@ -82,14 +143,26 @@ class Memos:
         return left, right
 
 
-def _replace_node(node, pieces, styles):
-    """뒤쪽부터 처리한다. 한 run에 같이 있던 구역 설정·그림·다른 글은 한 번만 둔다."""
+def _replace_node(slot, pieces, styles):
+    """색·메모가 필요할 때만 글을 분리하고, 같은 hp:t에 있던 제어 요소는 순서대로 보존한다."""
+    if all(isinstance(content, str) and not mark for content, mark in pieces):
+        setattr(slot.node, slot.attr, ''.join(content for content, _ in pieces))
+        return
+    node = slot.node if slot.attr == 'text' else slot.node.getparent()
     run = node.getparent()
     pos = run.index(node)
     following = list(run)[pos+1:]
-    run.remove(node)
     for child in following:
         run.remove(child)
+    split = 0 if slot.attr == 'text' else node.index(slot.node)+1
+    if split < len(node):
+        suffix = ET.Element(P+'t', dict(node.attrib))
+        suffix.extend(list(node)[split:])
+        following.insert(0, suffix)
+    if split:
+        slot.node.tail = None
+    else:
+        run.remove(node)
     base = run.get('charPrIDRef', '0')
     current = run
 
@@ -141,6 +214,15 @@ def edit(passage, matches, styles, memos):
             put(start, left)
             keep(start, stop)
             put(stop-1, right)
+        elif row['status'] in ('치환', '날짜 확인'):
+            # 글자 조각이 여러 run에 걸쳐도 날짜 바깥의 문구에 표시색을 묻히지 않는다.
+            for a, b, node in spans:
+                if a < stop and start < b:
+                    lo = max(start, a)-start
+                    hi = b-start if b < stop else None
+                    value = row['new'][lo:hi]
+                    if value:
+                        pieces[node].append((value, row['status'] == '날짜 확인'))
         else:
             diff = SequenceMatcher(None, row['old'], row['new'], autojunk=False)
             for op, a, b, c, d in diff.get_opcodes():
@@ -154,4 +236,4 @@ def edit(passage, matches, styles, memos):
     for node in reversed(passage.nodes):
         if pieces[node] != [(node.text, False)]:
             _replace_node(node, pieces[node], styles)
-    clear_lines(passage.para)
+    clear_lines(passage.para, styles.head)

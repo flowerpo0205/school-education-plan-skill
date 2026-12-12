@@ -5,7 +5,11 @@ import unicodedata
 
 import openpyxl
 
-P = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
+from dept_hwpx import P, clear_lines
+from dept_ranges import spans
+from hwpx_edits import EXCLUDED, text_slots
+
+
 HEADERS = {
     'id': r'번호',
     'location': r'(?:교육계획)?위치.*',
@@ -19,6 +23,9 @@ HEADERS = {
     'memo': r'메모(?:내용)?',
     'sec': r'구역|섹션',
     'top': r'(?:최상위)?문단(?:번호)?',
+    'table_path': r'표(?:경로|번호)?',
+    'row': r'(?:표|셀)?행(?:번호)?',
+    'col': r'(?:표|셀)?열(?:번호)?',
 }
 APPROVED = {'반영', '승인'}
 MEMO = {'메모', '판단필요', '신규사업', '신규사업채택', '학교여건', '검토필요', '미정'}
@@ -50,7 +57,8 @@ def read_proposals(path):
                     continue
                 for key, pattern in HEADERS.items():
                     hits = [i for i, t in enumerate(titles) if re.fullmatch(pattern, t)]
-                    if not hits and key in ('owner', 'action', 'memo', 'sec', 'top'):
+                    if not hits and key in ('owner', 'action', 'memo', 'sec', 'top',
+                                            'table_path', 'row', 'col'):
                         continue
                     if len(hits) != 1:
                         raise ValueError(f'반영목록 {n}행의 열 이름 확인 ({pattern})')
@@ -148,7 +156,8 @@ def _apply(row, edit, sections, depts, owners):
     if not _simple(row, edit):
         return '제안과 치환 규칙 대조 필요'
     sec, i = edit['sec'], edit['top']
-    scope = {d['name'] for d in depts if d['sec'] == sec and d['start'] <= i < d['end']}
+    scope = {d['name'] for d in depts for r in spans(d)
+             if r['sec'] == sec and r['start'] <= i < r['end']}
     if scope != owners or len(owners) > 1:
         return '담당 범위와 교체 위치 대조 필요'
     tops = sections[sec].findall(P + 'p') if sec in sections else []
@@ -160,10 +169,11 @@ def _apply(row, edit, sections, depts, owners):
     if ''.join(top.itertext()).count(target) != 1:
         return '현재 문장 누락 또는 중복'
     for node in top.iter(P + 't'):
-        if target not in (node.text or ''):
+        slot = next((s for s in text_slots(node) if s and target in s.text), None)
+        if slot is None:
             continue
-        if any(a.tag in (P + 'drawText', P + 'header', P + 'footer') for a in node.iterancestors()):
-            return '글상자·머리말·꼬리말 확인 필요'
+        if any(a.tag in EXCLUDED for a in node.iterancestors()):
+            return '글상자·머리말·꼬리말·메모 확인 필요'
         para = next(node.iterancestors(P + 'p'))
         if edit['kind'] != '정책명':
             # 예를 들어 1-1을 고칠 때 11-1과 1-1-2 안의 일부는 건드리지 않는다.
@@ -172,10 +182,8 @@ def _apply(row, edit, sections, depts, owners):
             before, after = text[:pos], text[pos + len(edit['old']):]
             if re.search(r'\d[-.]?$', before) or re.match(r'[-.]?\d', after):
                 return '붙어 있는 숫자 또는 날짜 확인 필요'
-        node.text = node.text.replace(target, row['new'], 1)
-        if para.find('.//' + P + 'pic') is None and para.find('.//' + P + 'tbl') is None:
-            for line in para.findall(P + 'linesegarray'):
-                para.remove(line)
+        setattr(slot.node, slot.attr, slot.text.replace(target, row['new'], 1))
+        clear_lines(para)
         return ''
     return '글자 조각 또는 칸에 걸친 문장 확인 필요'
 
@@ -193,13 +201,16 @@ def _infer(row, owners, depts, sections):
         if len(a) != 1 or len(b) != 1 or a == b or before.replace(a[0], b[0], 1) != after:
             continue
         d = next(d for d in depts if d['name'] in owners)
-        sec = d['sec']
-        if sec not in sections:
-            return None
-        nodes = sections[sec].findall(P+'p')
-        hits = [i for i in range(d['start'], d['end']) if before in ''.join(nodes[i].itertext())]
+        hits = []
+        for r in spans(d):
+            sec = r['sec']
+            if sec not in sections:
+                return None
+            nodes = sections[sec].findall(P+'p')
+            hits.extend((sec, i) for i in range(r['start'], r['end'])
+                        if before in ''.join(nodes[i].itertext()))
         if len(hits) == 1:
-            return dict(kind=kind, old=a[0], new=b[0], sec=sec, top=hits[0])
+            return dict(kind=kind, old=a[0], new=b[0], sec=hits[0][0], top=hits[0][1])
     return None
 
 
@@ -237,8 +248,12 @@ def prepare(xlsx, cfg, sections, mode):
             rec.update(status='승인 대기', reason='확인 칸 미승인')
             continue
         memo = needs_memo(row)
+        cell = any(row.get(k) for k in ('table_path', 'row', 'col'))
         e = None if memo else edits.get(num)
-        if (not memo and not e and cfg.get('confirmed') is True and cfg.get('auto_detect', True) is True
+        if cell:
+            e = None
+            rec['reason'] = '셀 좌표 반영은 apply_changes.py로 처리하세요.'
+        elif (not memo and not e and cfg.get('confirmed') is True and cfg.get('auto_detect', True) is True
                 and not re.search(r'인용|실적|연혁|실태|설문|부록|학칙|규정|확인', row['location'])):
             e = _infer(row, owners, depts, sections)
         if e:

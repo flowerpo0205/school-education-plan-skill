@@ -16,6 +16,7 @@ import zipfile
 from lxml import etree as ET
 from dept_hwpx import (H, HEAD, P, SECTION, clear_lines, in_memo, load, read_sections, report,
                        save_book, scope, sha, text, validate, xml)
+from dept_ranges import spans
 
 
 def paragraph_parts(p):
@@ -195,7 +196,8 @@ def compare_part(src, reply, original, d):
         if sorted(assets(z).values()) != sorted(assets(r).values()):
             raise ValueError('그림 또는 첨부 변경')
         header_change = z.read(HEAD) != r.read(HEAD)
-        sent_colors, reply_colors = colors(xml(z, HEAD)), colors(reply_head)
+        head = xml(z, HEAD)
+        sent_colors, reply_colors = colors(head), colors(reply_head)
     # 정확한 원본 위치에만 쓴다. 회신 파일의 여백·머리말·필드·그림·서식 번호를 이식하지 않는다.
     updated = [copy.deepcopy(p) for p in original]
     if any(text(a) != text(b) for a, b in zip(original, sent)):
@@ -216,7 +218,7 @@ def compare_part(src, reply, original, d):
             changed += 1
             for slots, values in zip(paragraph_parts(dest)[1], new, strict=True):
                 replace_text(slots, chars(values))
-            clear_lines(dest)
+            clear_lines(dest, head)
     extra = []
     if header_change:
         extra.append('서식 정의 차이')
@@ -272,7 +274,7 @@ def merge(src, batch, out, inbox=None, normalize=False):
             raise ValueError('자동 반영본이 바뀌었습니다.')
     deps = manifest['departments']
     with zipfile.ZipFile(src) as z:
-        sections = read_sections(z, {d['sec'] for d in deps})
+        sections = read_sections(z, {part['sec'] for d in deps for part in spans(d)})
     validate(manifest, sections)
     inbox = batch/'회신' if inbox is None else inbox
     replies = [p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() == '.hwpx']
@@ -291,7 +293,12 @@ def merge(src, batch, out, inbox=None, normalize=False):
             status, reason = '보류', '여러 회신 중 최종본 선택 필요'
         elif matches and matches[0].name != d['reply']:
             status, reason = '보류', '파일명 확인 필요'
+        elif matches and len(spans(d)) > 1:
+            status, reason = '보류', '여러 구역의 회신은 배포기록의 ranges를 보고 구역별로 직접 대조하세요.'
         elif matches:
+            if 'ranges' in d:
+                d = dict(d, **spans(d)[0])
+                d.pop('ranges')
             original = scope(sections, d)
             try:
                 updated, changed, fmt, marks, reviews = compare_part(sent, matches[0], original, d)

@@ -14,8 +14,9 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
-from dept_hwpx import (P, dump, load, read_sections, report, save_book, save_part,
-                       sha, single_section, validate)
+from dept_hwpx import (HEAD, P, dump, load, read_sections, report, save_book, save_part,
+                       sha, single_section, xml)
+from dept_ranges import spans, validate
 from dept_requests import _aliases, _owners, prepare
 
 
@@ -35,8 +36,8 @@ def applied_items(rows, cfg):
         log.append(rec)
         if row['status'] not in ('반영', '메모'):
             continue
-        owner = next((d['name'] for d in depts if d['sec'] == row['sec']
-                      and d['start'] <= row['top'] < d['end']), None)
+        owner = next((d['name'] for d in depts for r in spans(d) if r['sec'] == row['sec']
+                      and r['start'] <= row['top'] < r['end']), None)
         if not owner:
             rec.update(status='부장 검토', reason='부서 범위 밖')
             continue
@@ -73,21 +74,22 @@ def write_changes(folder, items):
     wb.remove(wb.active)
     for status, title in [('반영', '변경목록'), ('메모', '메모')]:
         ws = wb.create_sheet(title)
-        ws.append(['번호', '위치', '구역', '문단', '중요도', '변경 전', '변경 후', '근거', '표시색']
-                  if status == '반영' else
-                  ['번호', '위치', '구역', '문단', '중요도', '현재 문장', '제안 문장', '근거', '메모'])
+        details = (['변경 전', '변경 후', '근거', '표시색'] if status == '반영' else
+                   ['현재 문장', '제안 문장', '근거', '메모'])
+        ws.append(['번호', '위치', '구역', '문단', '중요도', *details, '표 경로', '행', '열'])
         for item in items:
             if item['status'] != status:
                 continue
             ws.append([item[k] for k in ('id', 'location', 'sec', 'top', 'priority', 'old', 'new', 'basis')]
-                      + [(item['color'] or '없음') if status == '반영' else item['reason']])
+                      + [(item['color'] or '없음') if status == '반영' else item['reason'],
+                         item.get('table_path'), item.get('row'), item.get('col')])
             for cell in ws[ws.max_row]:
                 if isinstance(cell.value, str):
                     cell.data_type = 's'
                 cell.alignment = Alignment(wrap_text=True, vertical='top')
         ws.freeze_panes = 'C2'
         ws.auto_filter.ref = ws.dimensions
-        for i, width in enumerate((8, 20, 8, 8, 10, 35, 35, 30, 32), 1):
+        for i, width in enumerate((8, 20, 8, 8, 10, 35, 35, 30, 32, 14, 8, 8), 1):
             ws.column_dimensions[get_column_letter(i)].width = width
     wb.save(folder/'변경목록.xlsx')
 
@@ -143,6 +145,7 @@ def split(src, xlsx, config, out, mode='applied', trial=False):
     refs = reference_tables(cfg, config, src, xlsx)
     with zipfile.ZipFile(src) as z:
         sections = read_sections(z)
+        head = xml(z, HEAD)
         validate(cfg, sections)
         if mode == 'applied':
             from apply_changes import read_changes
@@ -163,11 +166,18 @@ def split(src, xlsx, config, out, mode='applied', trial=False):
             name = dep['name']
             folder = out/'배포'/name
             folder.mkdir(parents=True)
-            part = single_section(sections, dep)
+            coords = spans(dep)
+            parts = [single_section(sections, r, head) for r in coords]
             path = folder/f'{name}.hwpx'
-            save_part(z, path, part)
+            if len(parts) == 1:
+                dep = dict(dep, **coords[0])
+                dep.pop('ranges', None)
+                save_part(z, path, parts[0])
+            else:
+                save_part(z, path, parts)
+                print(name, '여러 구역을 포함해 회신은 자동 수합 보류. 원문 범위별로 직접 대조하세요.')
             d = dict(dep, reply=f'{name}_회신.hwpx', sha256=sha(path), items=buckets[name],
-                     tables=sum(1 for _ in part.iter(P+'tbl')))
+                     tables=sum(1 for part in parts for _ in part.iter(P+'tbl')))
             write_notes(folder, d, d['items'], cfg, mode, trial)
             if refs:
                 (folder/'참고표').mkdir()

@@ -13,6 +13,7 @@ imports.json
 """
 import sys, re, copy, json, zipfile
 from lxml import etree
+from hwpx_lines import clear_lines, replace_plain_paragraph
 P = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
 H = '{http://www.hancom.co.kr/hwpml/2011/head}'
 NS = {'hh': H[1:-1]}
@@ -69,9 +70,10 @@ class Source:
             if el.tag == P + 'run' and el.get('charPrIDRef'): el.set('charPrIDRef', self.cp(el.get('charPrIDRef')))
             if el.tag == P + 'p':
                 el.set('paraPrIDRef', self.pp(el.get('paraPrIDRef'))); el.set('styleIDRef', '0')
-                for la in el.findall(P + 'linesegarray'): el.remove(la)
         t.find(P + 'inMargin').set('left', MARGIN); t.find(P + 'inMargin').set('right', MARGIN)
         for cm in t.iter(P + 'cellMargin'): cm.set('left', MARGIN); cm.set('right', MARGIN)
+        for p in t.iter(P + 'p'):
+            clear_lines(p, head)
         t.set('id', str(table_id))
         return t
 
@@ -79,7 +81,11 @@ srcs = {k: Source(v) for k, v in cfg['sources'].items()}
 next_id = [1900000000]
 def new_id(): next_id[0] += 1; return next_id[0]
 def tbl_of(p): return p.find('.//' + P + 'tbl')
-def swap(p, newt): old = tbl_of(p); old.getparent().replace(old, newt)
+def swap(p, newt):
+    old = tbl_of(p)
+    owner = next(old.iterancestors(P+'p'))
+    old.getparent().replace(old, newt)
+    clear_lines(owner, head)
 def at(pair): return tops[pair[0]][pair[1]]
 
 # 번호는 고치기 전 기준이므로 요소를 먼저 집어 둔다
@@ -89,16 +95,15 @@ jobs_del = [at(d) for d in cfg.get('delete', [])]
 for p, j in jobs_swap:
     swap(p, srcs[j['src']].table(j['table'], new_id())); print('바꿈', j)
 for after, hfrom, cfrom, j in jobs_ins:
-    h = copy.deepcopy(hfrom); ts = list(h.iter(P + 't')); ts[0].text = j['heading']
-    for t in ts[1:]: t.text = ''
-    for la in h.findall(P + 'linesegarray'): h.remove(la)
+    h = copy.deepcopy(hfrom)
+    replace_plain_paragraph(h, j['heading'], head)
     c = copy.deepcopy(cfrom); swap(c, srcs[j['src']].table(j['table'], new_id()))
     after.addnext(h); h.addnext(c); print('넣음', j['heading'])
 for p in jobs_del: p.getparent().remove(p); print('삭제 문단 1')
 for l in (cpl, ppl, bfl): l.set('itemCnt', str(len(l)))
 
 def ser(el): return etree.tostring(el, xml_declaration=True, encoding='UTF-8', standalone=True)
-with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zo:
+with zipfile.ZipFile(dst, 'x', zipfile.ZIP_DEFLATED) as zo:
     for info in zp.infolist():
         d = zp.read(info.filename)
         if info.filename == 'Contents/header.xml': d = ser(head)
