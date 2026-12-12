@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """회신의 문장과 표 셀을 배포 전 원래 자리에 수합하고 문장 대조표를 만든다.
 사용: python dept_merge.py 작업본.hwpx 배포회차 새결과폴더 [--inbox 받은폴더] [--normalize]
+배포회차에 추가반영.json이 있으면 회신과 대조하고 충돌한 부서의 수합을 보류한다.
 """
 import argparse
 from collections import Counter
@@ -17,6 +18,7 @@ from lxml import etree as ET
 from dept_hwpx import (H, HEAD, P, SECTION, clear_lines, in_memo, load, read_sections, report,
                        save_book, scope, sha, text, validate, xml)
 from dept_ranges import spans
+from pending_hwpx import check_section
 
 
 def paragraph_parts(p):
@@ -264,6 +266,53 @@ def check_sentence(item, before, after):
     return '직접 확인'
 
 
+def additional_requests(batch, manifest, sections):
+    """다른 회차나 부서의 지시를 잘못 적용하지 않도록 배포 당시 문서와 먼저 대조한다."""
+    path = batch/'추가반영.json'
+    if not path.exists():
+        return {}
+    data = load(path)
+    if (not isinstance(data, dict) or data.get('source_sha256') != manifest['source_sha256']
+            or not isinstance(data.get('items'), list)):
+        raise ValueError('추가반영.json의 배포 기준본과 항목 목록을 확인하세요.')
+    owners = {d['name']: spans(d) for d in manifest['departments']}
+    assigned, seen = {}, set()
+    for item in data['items']:
+        if not isinstance(item, dict) or not isinstance(item.get('target'), dict):
+            raise ValueError('추가반영 항목의 위치를 확인하세요.')
+        key, name = item.get('id'), item.get('department')
+        target = item['target']
+        sec, top = target.get('section'), target.get('paragraph')
+        if not isinstance(key, str) or not key.strip() or key in seen:
+            raise ValueError('추가반영 항목 번호가 비어 있거나 중복됩니다.')
+        if (not isinstance(name, str) or type(sec) is not int or type(top) is not int
+                or not any(r['sec'] == sec and r['start'] <= top < r['end']
+                           for r in owners.get(name, []))):
+            raise ValueError(f'추가반영 {key}의 위치가 담당 부서 범위 밖입니다.')
+        if check_section(sections[sec], target, item.get('edits')) != 'before':
+            raise ValueError(f'추가반영 {key}의 변경 전 값이 배포 기준본과 다릅니다.')
+        assigned.setdefault(name, []).append(item)
+        seen.add(key)
+    return assigned
+
+
+def review_additions(items, updated, start):
+    """기준본을 바꾸기 전에 부서 표지를 포함한 임시 구역에서 회신 내용을 검증한다."""
+    part = ET.Element('section')
+    part.extend(updated)
+    notes = []
+    for item in items:
+        target = item['target']
+        local = dict(target, paragraph=target['paragraph'] - start)
+        try:
+            state = check_section(part, local, item['edits'])
+        except ValueError as exc:
+            raise ValueError(f"추가반영 {item['id']} 회신 내용 충돌") from exc
+        action = '수합 후 추가반영 필요' if state == 'before' else '반영 확인 필요'
+        notes.append(f"{item['id']} {action}")
+    return ', '.join(notes)
+
+
 def merge(src, batch, out, inbox=None, normalize=False):
     manifest = load(batch/'배포기록.json')
     if manifest['source_sha256'] != sha(src):
@@ -276,6 +325,7 @@ def merge(src, batch, out, inbox=None, normalize=False):
     with zipfile.ZipFile(src) as z:
         sections = read_sections(z, {part['sec'] for d in deps for part in spans(d)})
     validate(manifest, sections)
+    pending = additional_requests(batch, manifest, sections)
     inbox = batch/'회신' if inbox is None else inbox
     replies = [p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() == '.hwpx']
     statuses, checks, ranges = [], [], []
@@ -283,6 +333,7 @@ def merge(src, batch, out, inbox=None, normalize=False):
         raise FileExistsError('새 수합 폴더를 지정하세요.')
     for d in deps:
         name = d['name']
+        additions = pending.get(name, [])
         sent = batch/'배포'/name/f'{name}.hwpx'
         if sha(sent) != d['sha256'] or d['reply'] != f'{name}_회신.hwpx':
             raise ValueError(f'{name} 배포 파일 또는 파일명 규칙 변경')
@@ -302,18 +353,23 @@ def merge(src, batch, out, inbox=None, normalize=False):
             original = scope(sections, d)
             try:
                 updated, changed, fmt, marks, reviews = compare_part(sent, matches[0], original, d)
+                reason = '배포 전 서식 유지'
+                if additions:
+                    reason += ', ' + review_additions(additions, updated, d['start'])
             except ValueError as exc:
-                status, reason = '보류', str(exc)
+                status, reason, changed = '보류', str(exc), 0
             except (OSError, RuntimeError, KeyError, ET.XMLSyntaxError, zipfile.BadZipFile):
                 status, reason = '보류', '압축 파일 또는 XML 오류'
             else:
                 for old, new in zip(original, updated):
                     old.getparent().replace(old, new)
                 status = '수합'
-                reason = '배포 전 서식 유지'
                 if normalize and fmt != '동일':
                     ranges.extend([str(d['sec']), f"{d['start']}:{d['end']}"])
                     reason += ', 1단계 기준 재정렬'
+        if additions and status != '수합':
+            note = '추가반영 ' + ', '.join(item['id'] for item in additions) + ' 직접 대조 필요'
+            reason = ', '.join(filter(None, [reason, note]))
         statuses.append((name, status, changed, fmt, reason, marks))
         for i, row in enumerate(d['items']):
             result = reviews[i] if status == '수합' else (status, '', '')
