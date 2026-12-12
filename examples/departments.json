@@ -1,0 +1,18 @@
+{
+  "_설명": "가상 예시. 먼저 --names에 쓸 부서명을 적는다. 감지 결과에서 구역과 문단 번호, 별칭, 회신 기한을 확인한 뒤 confirmed를 true로 바꾼다. end 문단은 제외한다.",
+  "source_sha256": "",
+  "confirmed": false,
+  "deadline": "2031-01-15",
+  "departments": [
+    {"name": "상상배움부", "aliases": ["상상부", "Ⅳ-1"], "sec": 2, "start": 40, "end": 75},
+    {"name": "푸른탐구부", "aliases": ["탐구부", "Ⅳ-2"], "sec": 2, "start": 75, "end": 116}
+  ],
+  "assignments": {
+    "8": ["상상배움부", "푸른탐구부"],
+    "9": []
+  },
+  "auto_detect": true,
+  "replacements": [
+    {"id": "7", "kind": "연도", "old": "2030", "new": "2031", "sec": 2, "top": 43}
+  ]
+}

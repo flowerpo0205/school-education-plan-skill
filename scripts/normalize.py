@@ -80,6 +80,8 @@ for sec, start, end in scopes:
     for top in tops:
         for p in top.iter(HP + 'p'):
             anc = [a.tag for a in p.iterancestors()]
+            if HP + 'header' in anc or HP + 'footer' in anc:
+                stats['skip_header_footer'] += 1; continue
             if HP + 'drawText' in anc:  # 글상자(크기 고정)는 넘치면 잘리므로 건드리지 않음
                 stats['skip_textbox'] += 1; continue
             in_tbl = HP + 'tbl' in anc
