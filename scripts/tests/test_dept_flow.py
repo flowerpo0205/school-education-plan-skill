@@ -14,6 +14,8 @@ from openpyxl import Workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dept_detect import detect
+from dept_hwpx import read_sections
+from dept_outline import selected_ranges
 from dept_merge import merge
 from dept_split import split
 
@@ -89,6 +91,18 @@ def make_workbook(path):
     wb.save(path)
 
 
+def chosen_book(src):
+    """가상 교사가 본문 세 표지와 다음 장에 표시한 입력으로 기존 배포·수합을 검사한다."""
+    cfg = detect(src)
+    assert not cfg['departments']
+    roster = [dict(name=name, aliases=[f'Ⅳ-{i}'])
+              for i, name in enumerate(('탐구부', '기록부', '관찰부'), 1)]
+    marks = [((1, 1), '탐구부'), ((1, 5), '기록부'), ((1, 7), '관찰부'), ((1, 9), '끝')]
+    with zipfile.ZipFile(src) as z:
+        cfg['departments'] = selected_ranges(marks, read_sections(z), roster)
+    return cfg
+
+
 def read_xml(path, entry):
     with zipfile.ZipFile(path) as z:
         return ET.fromstring(z.read(entry))
@@ -113,7 +127,7 @@ class DepartmentFlowTests(unittest.TestCase):
         make_book(self.src)
         make_workbook(self.xlsx)
         self.original = self.src.read_bytes()
-        self.cfg = detect(self.src)
+        self.cfg = chosen_book(self.src)
         self.assertFalse(self.cfg['confirmed'])
         self.assertEqual([(d['name'], d['sec'], d['start'], d['end'], d['aliases'])
                           for d in self.cfg['departments']],

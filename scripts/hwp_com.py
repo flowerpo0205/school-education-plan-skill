@@ -8,6 +8,8 @@ import shutil
 import sys
 from tempfile import TemporaryDirectory
 
+FILE_CHECKER = 'FilePathCheckerModule'
+
 
 def _worker(job, *args):
     try:
@@ -45,8 +47,14 @@ def hwp_session():
         'HWPFrame.HwpObject', None, pythoncom.CLSCTX_LOCAL_SERVER, pythoncom.IID_IDispatch))
     completed = False
     try:
-        if not h.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule'):
-            print('경로 확인 모듈 등록 실패. 한글에 확인창이 뜨는지 살펴보세요.', flush=True)
+        try:
+            registered = h.RegisterModule('FilePathCheckDLL', FILE_CHECKER)
+        except Exception:
+            # 일부 버전은 모듈을 불러오지 못하면 False 대신 COM 오류를 낸다.
+            registered = False
+        if not registered:
+            print(f'[경고] {FILE_CHECKER} 등록 실패. 파일 접근 확인 창에서 작업 경로를 확인하고 '
+                  '이번 요청만 허용하세요. 등록 방법은 README.md를 보세요.', flush=True)
         yield h
         completed = True
     finally:

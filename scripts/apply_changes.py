@@ -125,7 +125,7 @@ def digest(rows):
     return sha256(data.encode('utf-8')).hexdigest()
 
 
-def write_changes(path, rows, dst):
+def write_changes(path, rows, dst, baseline=None):
     book = Workbook()
     sheet = book.active
     sheet.title = '변경목록'
@@ -144,14 +144,16 @@ def write_changes(path, rows, dst):
     meta = book.create_sheet('기준')
     meta.append(['작업본 SHA-256', sha(dst)])
     meta.append(['변경 행 SHA-256', digest(rows)])
+    if baseline is not None:
+        meta.append(['직전본 SHA-256', sha(baseline)])
     meta.column_dimensions['A'].width = 22
     meta.column_dimensions['B'].width = 70
     with path.open('xb') as f:
         book.save(f)
 
 
-def read_changes(xlsx, src):
-    """같은 작업본에서 나온 변경목록만 분할한다. 앞 단계 승인표와 구분한다."""
+def read_changes(xlsx, src, baseline=None):
+    """작업본·변경 행을 검증하고, 쪽별 대조 시 기록이 있으면 직전본도 확인한다."""
     # 일부 openpyxl 버전은 읽기 전용 시트의 단일 셀을 읽고도 Windows 파일 잠금을 남긴다.
     book = load_workbook(BytesIO(xlsx.read_bytes()), read_only=True)
     try:
@@ -159,6 +161,8 @@ def read_changes(xlsx, src):
             raise ValueError('apply_changes.py로 만든 변경목록.xlsx를 넣으세요.')
         if book['기준']['B1'].value != sha(src):
             raise ValueError('변경목록과 교육청 반영 작업본이 다릅니다.')
+        if baseline is not None and book['기준']['B3'].value not in (None, sha(baseline)):
+            raise ValueError('변경목록에 기록한 직전본과 기준본이 다릅니다.')
         data = book['변경목록'].iter_rows(values_only=True)
         # 좌표 열을 추가하기 전 발급한 목록도 원래 열과 해시를 모두 검사한다.
         header = next(data, None)
@@ -191,7 +195,7 @@ def apply_changes(src, xlsx, dst, report, color='#FF0000'):
     styles = ColorStyles(head, color)
     rows = process(proposals, sections, styles)
     save_book(src, dst, sections, head)
-    write_changes(report, rows, dst)
+    write_changes(report, rows, dst, src)
     print(dict(Counter(row['status'] for row in rows)))
     for row in rows:
         if row['status'] not in ('반영', '메모', '승인 대기'):

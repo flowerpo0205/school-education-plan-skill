@@ -111,13 +111,16 @@ def single_section(sections, d, head=None):
     root.extend(copy.deepcopy(p) for p in scope(sections, d))
     # 원문 0번 문단에는 다른 장의 글·그림이 있을 수 있다. 용지·단 설정만 이식한다.
     if d['start']:
-        sp = src.find('.//'+P+'secPr')
-        if sp is None or root.find('.//'+P+'secPr') is not None:
+        source_first = src.find(P+'p')
+        sp = source_first.find(P+'run/'+P+'secPr')
+        if sp is None or root.find(P+'p/'+P+'run/'+P+'secPr') is not None:
             raise ValueError('구역 설정 위치를 확인하세요.')
         run = ET.Element(P+'run', charPrIDRef=sp.getparent().get('charPrIDRef', '0'))
         run.append(copy.deepcopy(sp))
-        col = src.find('.//'+P+'colPr')
-        if col is not None and root[0].find('.//'+P+'colPr') is None:
+        # 표 안의 문단과 글상자도 자체 단을 가진다. 양쪽 첫 문단의 직속 제어만 비교한다.
+        col_path = P+'run/'+P+'ctrl/'+P+'colPr'
+        col = source_first.find(col_path)
+        if col is not None and root[0].find(col_path) is None:
             ET.SubElement(run, P+'ctrl').append(copy.deepcopy(col))
         root[0].insert(0, run)
         # 새 구역·단 제어가 첫 문단 글자 앞에 들어가면 둘째 줄 이후의 위치도 달라진다.
@@ -150,6 +153,48 @@ def clean_resources(head, sections):
             bullet.set('useImage', '0')
     return {n.get('binaryItemIDRef') for tree in (head, *sections) for n in tree.iter()
             if n.get('binaryItemIDRef')}
+
+
+def extend_sections(hpf, template, extra):
+    """원본 구역 수를 넘는 불연속 구간은 마지막 구역과 같은 형식으로 등록한다."""
+    items = hpf.findall('.//{*}manifest/{*}item')
+    ids = {item.get('id') for item in items}
+    item = next(x for x in items if x.get('href') == template)
+    ref = next(x for x in hpf.findall('.//{*}spine/{*}itemref') if x.get('idref') == item.get('id'))
+    for name in extra:
+        key = name.removeprefix('Contents/').removesuffix('.xml')
+        while key in ids:
+            key += '_'
+        ids.add(key)
+        new_item, new_ref = copy.deepcopy(item), copy.deepcopy(ref)
+        new_item.set('href', name)
+        new_item.set('id', key)
+        new_ref.set('idref', key)
+        item.addnext(new_item)
+        ref.addnext(new_ref)
+        item, ref = new_item, new_ref
+
+
+def update_links(tree, data, template, extra):
+    """부가 목록에 원문 구역 경로가 있는 경우에만 같은 형식의 연결을 늘린다."""
+    # 하위의 제외된 그림 참조를 먼저 지워 새 구역 설명에 복사되지 않게 한다.
+    for node in reversed(list(tree.iterdescendants())):
+        parent = node.getparent()
+        if parent is None:
+            continue
+        for attr, value in node.attrib.items():
+            path = value.removeprefix('./').lstrip('/')
+            if extra and path == template:
+                for name in reversed(extra):
+                    link = copy.deepcopy(node)
+                    link.set(attr, value[:-len(path)] + name)
+                    node.addnext(link)
+            if (path.lower().startswith(('preview/', 'bindata/', 'contents/section', 'contents/masterpage'))
+                    and path not in data):
+                parent.remove(node)
+                if ET.QName(node).localname == 'hasPart' and len(parent) == 0 and parent.getparent() is not None:
+                    parent.getparent().remove(parent)
+                break
 
 
 def save_part(z, dst, root):
@@ -197,8 +242,13 @@ def save_part(z, dst, root):
             item.getparent().remove(item)
         elif item.get('idref') in by_id:
             order.append(by_id[item.get('idref')])
-    if used or order != names:
+    # 원본에 실제로 있는 구역의 누락·역순은 복구로 가리지 않는다.
+    original_count = sum(1 for n in z.namelist() if SECTION.fullmatch(n))
+    if used or not order or order != names[:original_count]:
         raise ValueError('그림 연결 또는 구역 목록과 읽는 순서를 확인하세요.')
+    extra = names[original_count:]
+    if extra:
+        extend_sections(hpf, order[-1], extra)
     data[HPF] = ser(hpf)
     if 'settings.xml' in z.namelist():
         settings = xml(z, 'settings.xml')
@@ -208,12 +258,6 @@ def save_part(z, dst, root):
     for name in ('META-INF/container.rdf', 'META-INF/container.xml', 'META-INF/manifest.xml'):
         if name in z.namelist():
             tree = xml(z, name)
-            for e in list(tree.iter()):
-                paths = (v.removeprefix('./').lstrip('/') for v in e.attrib.values())
-                if any(v.lower().startswith(('preview/', 'bindata/', 'contents/section', 'contents/masterpage'))
-                       and v not in data for v in paths):
-                    target = e.getparent() if ET.QName(e).localname == 'hasPart' else e
-                    if target is not None and target.getparent() is not None:
-                        target.getparent().remove(target)
+            update_links(tree, data, order[-1], extra)
             data[name] = ser(tree)
     pack(dst, data)

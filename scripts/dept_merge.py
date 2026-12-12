@@ -294,7 +294,7 @@ def merge(src, batch, out, inbox=None, normalize=False):
         elif matches and matches[0].name != d['reply']:
             status, reason = '보류', '파일명 확인 필요'
         elif matches and len(spans(d)) > 1:
-            status, reason = '보류', '여러 구역의 회신은 배포기록의 ranges를 보고 구역별로 직접 대조하세요.'
+            status, reason = '보류', '여러 구간의 회신은 배포기록의 ranges를 보고 구역·문단별로 직접 대조하세요.'
         elif matches:
             if 'ranges' in d:
                 d = dict(d, **spans(d)[0])

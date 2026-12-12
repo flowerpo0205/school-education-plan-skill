@@ -13,13 +13,15 @@ def spans(d):
     parts = d.get('ranges', [{k: d.get(k) for k in KEYS}])
     if not isinstance(parts, list) or not parts:
         raise ValueError('ranges에 구역별 범위를 한 개 이상 적으세요.')
-    previous = -1
+    previous_end = (0, 0)
     for r in parts:
         if (not isinstance(r, dict) or set(r) != set(KEYS) or
-                any(type(r[k]) is not int for k in KEYS) or not 0 <= r['start'] < r['end']
-                or r['sec'] <= previous):
-            raise ValueError('범위는 구역 순서로 한 번씩 적고 sec·start·end 정수를 확인하세요.')
-        previous = r['sec']
+                any(type(r[k]) is not int for k in KEYS) or r['sec'] < 0
+                or not 0 <= r['start'] < r['end']):
+            raise ValueError('범위의 구역·시작·끝은 0 이상의 정수이고 시작은 끝보다 작아야 합니다.')
+        if (r['sec'], r['start']) < previous_end:
+            raise ValueError(f"구역 {r['sec']} 문단 {r['start']}에서 범위가 겹치거나 순서가 뒤바뀌었습니다.")
+        previous_end = (r['sec'], r['end'])
     return parts
 
 
@@ -41,9 +43,12 @@ def validate(cfg, sections):
             ranges.append((part['sec'], part['start'], part['end'], name))
     ends = {}
     for sec, lo, hi, name in sorted(ranges):
-        if sec not in sizes or lo < ends.get(sec, 0) or hi > sizes[sec]:
-            raise ValueError(f'{name} 범위가 겹치거나 구역을 벗어납니다.')
-        ends[sec] = hi
+        if sec not in sizes or hi > sizes[sec]:
+            raise ValueError(f'{name} 범위가 구역 {sec} 문단 {lo}:{hi}에서 문서를 벗어납니다.')
+        if sec in ends and lo < ends[sec][0]:
+            end, owner = ends[sec]
+            raise ValueError(f'{owner}와 {name} 범위가 구역 {sec} 문단 {lo}:{min(hi, end)}에서 겹칩니다.')
+        ends[sec] = hi, name
 
 
 def scope(sections, d):

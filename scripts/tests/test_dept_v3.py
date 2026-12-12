@@ -10,6 +10,8 @@ from openpyxl import load_workbook
 
 from test_dept_flow import H, P, S, make_workbook, paragraph, read_xml, texts
 from dept_detect import detect
+from dept_hwpx import read_sections
+from dept_outline import selected_ranges
 from dept_split import applied_items, split, write_changes
 
 
@@ -69,6 +71,17 @@ class CoverRanges(unittest.TestCase):
     def test_numbered_cover_across_sections(self):
         cfg = detect(self.src)
         self.assertFalse(cfg['confirmed'])
+        self.assertFalse(cfg['departments'])
+        names = ['물결부', '별빛·관찰부', '빛살팀']
+        self.assertEqual([c['candidate'] for c in cfg['candidates']
+                          if c['candidate'] in names], names)
+        self.assertEqual([(c['sec'], c['top']) for c in cfg['candidates']
+                          if c['title'] == '[그림]'], [(0, 1), (2, 3)])
+        roster = [dict(name=name, aliases=[f'Ⅳ-{i}']) for i, name in enumerate(names, 10)]
+        roster[1]['aliases'].append('별빛ㆍ관찰부')
+        marks = [((0, 1), '물결부'), ((2, 3), '별빛·관찰부'), ((2, 6), '빛살팀'), ((2, 8), '끝')]
+        with zipfile.ZipFile(self.src) as z:
+            cfg['departments'] = selected_ranges(marks, read_sections(z), roster)
         self.assertEqual([d['name'] for d in cfg['departments']], ['물결부', '별빛·관찰부', '빛살팀'])
         a, b, c = cfg['departments']
         self.assertEqual(a['ranges'], self.ranges)
@@ -81,6 +94,10 @@ class CoverRanges(unittest.TestCase):
     def test_alias_filter_before_end_and_candidates(self):
         cfg = detect(self.src, [dict(name='푸른부', aliases=['10. 물 결 부']),
                                 dict(name='관찰팀', aliases=['별빛/관찰부']), dict(name='미등록팀')])
+        self.assertEqual([c['candidate'] for c in cfg['candidates'] if c['candidate']], ['푸른부', '관찰팀'])
+        marks = [((0, 1), '푸른부'), ((2, 3), '관찰팀'), ((2, 8), '끝')]
+        with zipfile.ZipFile(self.src) as z:
+            cfg['departments'] = selected_ranges(marks, read_sections(z), [])
         self.assertEqual([d['name'] for d in cfg['departments']], ['푸른부', '관찰팀'])
         a, b = cfg['departments']
         self.assertEqual(a['ranges'], self.ranges)
@@ -112,7 +129,7 @@ class CoverRanges(unittest.TestCase):
             z.writestr('Contents/header.xml', ET.tostring(ET.Element(H+'head')))
             z.writestr('Contents/section0.xml', ET.tostring(root))
         cfg = detect(other)
-        self.assertEqual(cfg['departments'][0]['name'], '해돋이부')
+        self.assertEqual([c['candidate'] for c in cfg['candidates'] if c['candidate']], ['해돋이부'])
 
     def split(self, cfg):
         book = self.tmp/'목록.xlsx'

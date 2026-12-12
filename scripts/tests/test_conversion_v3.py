@@ -74,7 +74,7 @@ class ConversionTests(unittest.TestCase):
         src = self.sample.with_suffix('.hwp')
         src.write_bytes(b'fictional hwp')
         out = self.folder / '변환'
-        with patch('hwp_com.Process') as worker:
+        with patch('hwp_com.Process') as worker, patch('convert.find_kordoc', return_value=None):
             worker.return_value.is_alive.return_value = True
             with self.assertRaises(SystemExit) as failed:
                 convert.main([str(src), str(out), '--timeout', '4'])

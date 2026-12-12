@@ -1,4 +1,4 @@
-"""0단계 도구 점검. --probe를 지정할 때만 한글로 임시 한 쪽의 변환을 시험한다."""
+"""0단계 도구 점검. --probe를 지정할 때만 한글로 가상 문서나 실제 사본의 저장을 시험한다."""
 import argparse
 from importlib import import_module
 import os
@@ -6,7 +6,8 @@ from pathlib import Path
 import shutil
 import sys
 
-from convert import FALLBACK, probe
+from convert import FALLBACK, find_kordoc, probe
+from hwp_com import FILE_CHECKER
 
 
 def check_python(windows):
@@ -51,6 +52,27 @@ def hwp_registered():
     return False
 
 
+def checker_registered():
+    """DLL을 로드하지 않고 현재 사용자의 한글 자동화 경로 등록만 확인한다."""
+    try:
+        import winreg
+    except ImportError:
+        return False
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        try:
+            with winreg.OpenKeyEx(winreg.HKEY_CURRENT_USER, r'Software\HNC\HwpAutomation\Modules',
+                                  0, winreg.KEY_READ | view) as key:
+                entry = winreg.QueryValueEx(key, FILE_CHECKER)
+            if entry[1] != winreg.REG_SZ or not isinstance(entry[0], str):
+                continue
+            path = Path(entry[0])
+            if path.is_absolute() and path.suffix.lower() == '.dll' and path.is_file():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def has_hwpx_skill():
     this_skill = Path(__file__).resolve().parents[1]
     roots = [base / app / 'skills' for base in (Path.home(), Path.cwd())
@@ -70,7 +92,7 @@ def has_hwpx_skill():
 
 def check_optional():
     skill = has_hwpx_skill()
-    cli = shutil.which('kordoc') or shutil.which('kordoc', path=str(Path('node_modules') / '.bin'))
+    cli = find_kordoc(shutil.which)
     print('[권장] HWPX 스킬(기본 폴더명 기준):', '발견' if skill else '미확인')
     print('[권장] kordoc CLI(PATH·현재 폴더의 로컬 설치):', '발견' if cli else '미확인')
     if not skill and not cli:
@@ -82,7 +104,8 @@ def check_optional():
 
 def main(argv=()):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--probe', action='store_true', help='한글로 가상 HWP를 만들고 변환 저장 후 다시 열기')
+    parser.add_argument('--probe', nargs='?', const=True, type=Path, metavar='사본',
+                        help='가상 HWP 또는 지정한 HWP·HWPX 사본의 복제본을 저장한 뒤 다시 열기')
     parser.add_argument('--timeout', type=int, default=30, help='시험 제한 시간(초, 기본 30)')
     args = parser.parse_args(argv)
     if args.timeout <= 0:
@@ -90,6 +113,12 @@ def main(argv=()):
     windows = sys.platform == 'win32'
     packages_ok = check_python(windows)
     registered = windows and hwp_registered()
+    if windows:
+        if checker_registered():
+            print(f'[확인] {FILE_CHECKER} 등록 경로와 DLL 확인. 실제 로드는 --probe에서 확인하세요.')
+        else:
+            print(f'[경고] {FILE_CHECKER} 미등록 또는 DLL 경로 오류. 파일 접근 확인 창이 뜰 수 있습니다.')
+            print('  README.md의 한글 보안 모듈 등록 방법을 확인하세요.')
     if registered:
         print('[확인] 한글 COM 등록 확인. 실제 문서 열림은 dept_check.py로 따로 확인하세요.')
         if not args.probe:
@@ -103,14 +132,21 @@ def main(argv=()):
         if not packages_ok:
             print('[보류] 필수 패키지를 점검한 뒤 --probe를 다시 실행하세요.')
             return 1
-        print('[시험] 한글에서 가상 문서 한 쪽을 HWP로 저장하고 HWPX로 변환합니다.', flush=True)
+        src = None if args.probe is True else args.probe
+        if src is None:
+            print('[시험] 가상 HWP 한 쪽을 새 경로에 복사해 변환합니다.', flush=True)
+        else:
+            print('[시험] 지정한 사본 옆 임시 폴더에 복제한 문서로 열기와 저장을 시험합니다.', flush=True)
         try:
-            probe(args.timeout)
-        except OSError as exc:
+            probe(args.timeout, src)
+        except (OSError, ValueError) as exc:
             print('[실패]', exc)
-            print(FALLBACK)
+            if src is None or src.suffix.lower() == '.hwp':
+                print(FALLBACK)
+            else:
+                print('  사본 경로와 한글 확인창을 살피고 HWPX를 dept_check.py로 따로 확인하세요.')
             return 1
-        print('[확인] 한글 경로 열기·TEXT/HWPX 저장·다시 열기·한 쪽 본문·종료 확인.')
+        print('[확인] 한글 경로 열기·TEXT/HWPX 저장·다시 열기·쪽별 본문·종료 확인.')
     return 0 if packages_ok and registered else 1
 
 

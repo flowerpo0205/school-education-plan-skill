@@ -12,9 +12,8 @@ import zipfile
 from lxml import etree as ET
 from openpyxl import Workbook, load_workbook
 
-from test_dept_flow import MAIN, PART, make_book, read_csv, read_xml
+from test_dept_flow import MAIN, PART, chosen_book, make_book, read_csv, read_xml
 from apply_changes import apply_changes, read_changes
-from dept_detect import detect
 from dept_hwpx import H, HEAD, P, pack, ser
 from dept_merge import body_text, colored_lines, colors, memos, merge
 from dept_split import split
@@ -102,7 +101,7 @@ class ApplyFlowTests(unittest.TestCase):
         unchanged = self.dst.read_bytes()
 
         config, batch, out = self.d/'범위.json', self.d/'1차', self.d/'수합'
-        cfg = detect(self.dst)
+        cfg = chosen_book(self.dst)
         cfg.update(confirmed=True, deadline='2031-01-15', reference_tables=['공통시수.xlsx'])
         Workbook().save(self.d/'공통시수.xlsx')
         config.write_text(json.dumps(cfg), encoding='utf-8')

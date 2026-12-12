@@ -9,8 +9,8 @@ import unittest
 from lxml import etree as ET
 from openpyxl import Workbook, load_workbook
 
-from test_dept_flow import MAIN, P, PART, make_book, make_workbook, paragraph, read_xml, texts
-from dept_detect import detect, scan_section
+from test_dept_flow import MAIN, P, PART, chosen_book, make_book, make_workbook, paragraph, read_xml, texts
+from dept_detect import scan_section
 from dept_split import applied_items, split, write_changes
 
 
@@ -23,7 +23,7 @@ class DistributionTests(unittest.TestCase):
         self.batch = folder/'배포회차'
         make_book(self.src)
         make_workbook(self.xlsx)
-        self.cfg = detect(self.src)
+        self.cfg = chosen_book(self.src)
         self.cfg.update(confirmed=True, deadline='2031-02-01')
         self.enterContext(redirect_stdout(StringIO()))
 

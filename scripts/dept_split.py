@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """교육청 반영본을 부서별 HWPX와 변경 목록, 메모, 작성 안내로 나눈다. 전송 기능 없음.
-사용: python dept_split.py v04_교육청반영.hwpx 변경목록.xlsx 범위.json 새폴더 [--trial]
-요청만: python dept_split.py 작업본.hwpx 반영목록.xlsx 범위.json 새폴더 --mode requests
+사용: python dept_split.py 반영본.hwpx 변경목록.xlsx 부서범위_고르기.xlsx 시험 --trial
+정식은 --confirm --deadline YYYY-MM-DD, 입력은 확인한 범위 JSON도 허용한다.
 """
 import argparse
 from collections import Counter
@@ -14,9 +14,10 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
-from dept_hwpx import (HEAD, P, dump, load, read_sections, report, save_book, save_part,
+from dept_hwpx import (HEAD, P, dump, read_sections, report, save_book, save_part,
                        sha, single_section, xml)
-from dept_ranges import spans, validate
+from dept_outline import configuration, preview
+from dept_ranges import spans
 from dept_requests import _aliases, _owners, prepare
 
 
@@ -132,21 +133,23 @@ def write_notes(folder, d, items, cfg, mode, trial):
     (folder/'반영요청.txt').write_text('\n'.join(lines), encoding='utf-8-sig')
 
 
-def split(src, xlsx, config, out, mode='applied', trial=False):
-    cfg = load(config)
-    if sha(src) != cfg.get('source_sha256'):
-        raise ValueError('감지한 작업본과 다릅니다. 범위를 다시 확인하세요.')
-    if not trial:
-        if cfg.get('confirmed') is not True or not cfg.get('deadline'):
-            raise ValueError('부서 범위 확인(confirmed)과 회신 기한(deadline)이 필요합니다.')
-        date.fromisoformat(cfg['deadline'])
+def split(src, xlsx, config, out, mode='applied', trial=False, confirm=False, deadline=None):
     if out.exists():
         raise FileExistsError('배포 회차마다 새 폴더를 지정하세요.')
-    refs = reference_tables(cfg, config, src, xlsx)
     with zipfile.ZipFile(src) as z:
         sections = read_sections(z)
         head = xml(z, HEAD)
-        validate(cfg, sections)
+        cfg = configuration(src, config, sections)
+        preview(cfg, sections)
+        if confirm or deadline:
+            if trial or not (confirm and deadline):
+                raise ValueError('정식 분할에만 --confirm과 --deadline을 함께 지정하세요.')
+            cfg.update(confirmed=True, deadline=deadline)
+        if not trial:
+            if cfg.get('confirmed') is not True or not cfg.get('deadline'):
+                raise ValueError('부서 범위 확인과 회신 기한이 필요합니다. --confirm --deadline YYYY-MM-DD')
+            date.fromisoformat(cfg['deadline'])
+        refs = reference_tables(cfg, config, src, xlsx)
         if mode == 'applied':
             from apply_changes import read_changes
             buckets, log = applied_items(read_changes(xlsx, src), cfg)
@@ -158,7 +161,8 @@ def split(src, xlsx, config, out, mode='applied', trial=False):
         out.mkdir(parents=True)
         (out/'회신').mkdir()
         manifest = dict(source_sha256=cfg['source_sha256'], xlsx_sha256=sha(xlsx),
-                        mode=mode, trial=trial, reference_tables=[p.name for p in refs], departments=[])
+                        mode=mode, trial=trial, deadline=cfg.get('deadline'),
+                        reference_tables=[p.name for p in refs], departments=[])
         if counts['자동 반영']:
             save_book(src, out/'자동반영본.hwpx', sections)
             manifest['edited_sha256'] = sha(out/'자동반영본.hwpx')
@@ -175,7 +179,7 @@ def split(src, xlsx, config, out, mode='applied', trial=False):
                 save_part(z, path, parts[0])
             else:
                 save_part(z, path, parts)
-                print(name, '여러 구역을 포함해 회신은 자동 수합 보류. 원문 범위별로 직접 대조하세요.')
+                print(name, '여러 구간을 담은 회신은 자동 수합 보류. 배포기록의 구역·문단별로 대조하세요.')
             d = dict(dep, reply=f'{name}_회신.hwpx', sha256=sha(path), items=buckets[name],
                      tables=sum(1 for part in parts for _ in part.iter(P+'tbl')))
             write_notes(folder, d, d['items'], cfg, mode, trial)
@@ -199,4 +203,9 @@ if __name__ == '__main__':
     parser.add_argument('--mode', choices=['applied', 'requests', 'approved', 'all'], default='applied',
                         help='applied 반영본 분할(기본), requests 승인 건 요청만, approved/all은 이전 단순 교체 방식')
     parser.add_argument('--trial', action='store_true', help='범위 확인 전 시험용. 안내에 발송 금지 표시.')
-    split(**vars(parser.parse_args()))
+    parser.add_argument('--confirm', action='store_true', help='교사가 범위와 담당을 확인한 경우에만 지정')
+    parser.add_argument('--deadline', help='확인한 회신 기한 YYYY-MM-DD')
+    try:
+        split(**vars(parser.parse_args()))
+    except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile) as exc:
+        parser.error(str(exc))
