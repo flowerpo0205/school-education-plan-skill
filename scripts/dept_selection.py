@@ -23,6 +23,11 @@ CONFIDENCE = ('높음', '중간', '낮음')
 
 def fingerprint(rows, metadata):
     # 엑셀에서 행을 정렬하거나 지우면 한 부서의 범위가 다음 부서로 늘어날 수 있다.
+    if metadata.get('pdf_only'):
+        # JSON을 거치면 정수 쪽 번호가 문자열이 된다. 2쪽과 10쪽의 정렬 순서를 유지한다.
+        metadata = dict(metadata)
+        for key in ('printed', 'duty_rows'):
+            metadata[key] = {int(page): note for page, note in metadata.get(key, {}).items()}
     data = json.dumps([rows, metadata], ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()
 
@@ -90,6 +95,8 @@ def inspect_book(wb):
     rows = iter(wb[SHEET].rows)
     version = internal['A1'].value
     columns = {'v4': V4_COLUMNS, 'v5': V5_COLUMNS, VERSION: COLUMNS}.get(version)
+    if metadata.get('pdf_only') and version == VERSION:
+        columns = (*COLUMNS[:3], 'PDF 쪽/줄(0부터)', *COLUMNS[4:])
     if tuple(c.value for c in next(rows, ())) != columns or metadata.get('format', version) != version:
         raise ValueError('부서범위_고르기.xlsx의 열 제목을 확인하세요.')
     fixed, choices = [], []
@@ -137,6 +144,8 @@ def read_marks(path):
         _, metadata, choices = inspect_book(wb)
     finally:
         wb.close()
+    if metadata.get('pdf_only'):
+        raise ValueError('PDF 선택표는 검토 전용입니다. HWPX에서 선택표를 다시 만드세요.')
     consecutive(choices, metadata['roster'])
     confirmed = roster_names(metadata['roster'])
     marks = []
@@ -163,6 +172,8 @@ def review(src, path, *, dedupe=None, approve_high=None):
     wb = load_workbook(BytesIO(path.read_bytes()), read_only=not output, data_only=False)
     try:
         version, metadata, choices = inspect_book(wb)
+        if metadata.get('pdf_only') and approve_high:
+            raise ValueError('PDF 선택표는 검토 전용입니다. 일괄 승인에는 HWPX가 필요합니다.')
         if metadata.get('source_sha256') != sha(src):
             raise ValueError('선택표와 작업본이 다릅니다. 해당 판에서 선택표를 다시 만드세요.')
         if version == 'v4' or (approve_high and version != VERSION):

@@ -7,15 +7,16 @@ from dept_hwpx import P
 
 MASK = '[가림]'
 ROLE = (r'성\s*명|이\s*름|담\s*당(?:\s*(?:자명|자|교사|교원))?|책임자|작성자|지도교사|'
-        r'교사명?|교감|교장|부장|선생님|주무관|실무사|강사|학생명|위원장')
+        r'교사명?|교감|교장|부장|선생님|주무관|실무사|강사|학생명|위원장|작사(?:자)?|작곡(?:자)?')
 PERSON_COLUMN = re.compile(rf'(?:{ROLE})(?:\(?성명\)?|명)?[:：]?')
 LABEL = re.compile(rf'(?:{ROLE})(?![가-힣])\s*[:：]?\s*')
 HANGUL = r'(?:[가-힣](?:\s+[가-힣]){1,3}|[가-힣]{2,4})(?![가-힣])'
 ROLE_FIRST = re.compile(rf'((?:{ROLE})\s*[:：]?\s*)({HANGUL})')
-NAME_FIRST = re.compile(rf'(?<![가-힣])({HANGUL})\s*(?:교사|교장|교감|주무관|선생님|강사)\b')
+NAME_FIRST = re.compile(rf'(?<![가-힣])({HANGUL})\s*(?:교사|교장|교감|주무관|선생님|강사|작사|작곡)\b')
 BY_ORG = re.compile(r'((?:부|팀|실|센터|위원회|모임|공방)\s*[（(])\s*[가-힣](?:\s*[가-힣]){1,3}\s*([）)])')
 CONTACT = re.compile(r'[\w.+-]+@[\w.-]+|\b0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}\b|\b\d{6}[- ]?\d{7}\b')
 ORG = re.compile(r'(?:\d학년|[가-힣a-zA-Z·ㆍ]{2,18})(?:부|팀|실|센터|위원회|모임|공방)')
+CARE = re.compile(r'방\s*과\s*후\s*[·ㆍ•∙⋅・․‧･/＆&]\s*(?:돌\s*봄|늘\s*봄)')
 WORD = re.compile(r'[가-힣]{2,4}')
 # 직함·이름 열이 없는 독립 표기도 보수적으로 가린다. 문장 전체를 성씨로 검색하지 않는다.
 SURNAME = re.compile(
@@ -52,7 +53,7 @@ def person_fields(parts):
     return fields
 
 
-def redact(groups, roster):
+def redact(groups, roster, *, fields=None):
     """표에서 확인한 이름은 앞서 나온 제목·글상자·본문에서도 가린다."""
     def protected(value):
         return (name_key(value) in roster or ORG.fullmatch(value)
@@ -62,9 +63,13 @@ def redact(groups, roster):
     def work_word(value):
         return protected(value) or WORK.fullmatch(value)
 
-    known, fields = set(), {}
+    known = set()
+    detect_columns = fields is None
+    if detect_columns:
+        fields = {}
     for parts in groups:
-        fields.update(person_fields(parts))
+        if detect_columns:
+            fields.update(person_fields(parts))
         for key, text, _ in parts:
             if not text:
                 continue
@@ -103,8 +108,12 @@ def redact(groups, roster):
             return text
         text = CONTACT.sub(MASK, text)
         text = BY_ORG.sub(r'\1' + MASK + r'\2', text)
+        # '방과후·돌봄'의 첫 낱말이 성씨+두 글자와 겹친다. 업무 문맥만 보존한다.
+        def care_label(start):
+            return key not in fields and CARE.match(text, start)
+
         if repeats:
-            text = repeats.sub(MASK, text)
+            text = repeats.sub(lambda m: m[0] if care_label(m.start()) else MASK, text)
         if (key in fields and not protected(compact(text))
                 and (fields[key] or not WORK.fullmatch(compact(text)))):
             # 여러 이름·외국어·줄바꿈도 이름 열에서는 통째로 가린다. 병기된 부서는 남긴다.
@@ -114,7 +123,7 @@ def redact(groups, roster):
         # 성씨 목록에 없는 이름도 직함과 함께 적혔으면 가린다.
         def after_role(m):
             value = compact(m[2])
-            if (work_word(value) or protected(compact(text[m.start(2):]))
+            if (care_label(m.start(2)) or work_word(value) or protected(compact(text[m.start(2):]))
                     or re.match(r'\s*(?:부|실|팀|모임|공방)\b', text[m.end():])):
                 return m[0]
             return m[1] + MASK
@@ -130,7 +139,7 @@ def redact(groups, roster):
                       or re.search(r'[(,、/·|]\s*$', text[:match.start()])
                       or re.match(r'\s*[,()/、·|]', text[match.end():])
                       or re.search(r'(?:부|팀|실)\s+$', text[:match.start()]))
-            if not marked or work_word(value) or not SURNAME.fullmatch(value):
+            if not marked or care_label(match.start()) or work_word(value) or not SURNAME.fullmatch(value):
                 return match[0]
             return MASK
 

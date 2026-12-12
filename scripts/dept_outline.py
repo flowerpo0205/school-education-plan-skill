@@ -84,14 +84,24 @@ def page_at(starts, sec, top):
     return starts[index][2]
 
 
-def write_outline(src, dest, names=None, pages=None, origin='한글'):
+def write_outline(src, dest, names=None, pages=None, origin='한글', *, use_dictionary=True):
     evidence = evidence_path(dest)
     check_outputs([dest, evidence])
     if isinstance(names, list) and any(isinstance(d, dict) and 'variant_counts' in d for d in names):
         raise ValueError('--names에는 공개 사전 대신 해당 학교의 부서 목록을 지정하세요.')
+    if src.suffix.lower() == '.pdf':
+        if pages is not None:
+            raise ValueError('PDF 자체가 쪽 기준입니다. 별도 쪽 대조는 HWPX에만 사용하세요.')
+        from dept_pdf import pdf_evidence
+        rows, paragraphs, locations, info = pdf_evidence(src, names, use_dictionary=use_dictionary)
+        roster = [dict(name=d['name'], aliases=d.get('aliases', [])) for d in names or []]
+        roster_names(roster)
+        metadata = dict(format=VERSION, source_sha256=sha(src), roster=roster,
+                        use_dictionary=use_dictionary, **info)
+        return _save_outline(dest, rows, paragraphs, locations, metadata, locations, {})
     with zipfile.ZipFile(src) as z:
         sections = read_sections(z)
-        rows, paragraphs = evidence_rows(sections, xml(z, HEAD), names)
+        rows, paragraphs = evidence_rows(sections, xml(z, HEAD), names, use_dictionary=use_dictionary)
     if not rows:
         raise ValueError('문단이 없습니다. 작업본을 확인하세요.')
     starts, total, anchors = page_index(sections, rows, pages)
@@ -101,10 +111,23 @@ def write_outline(src, dest, names=None, pages=None, origin='한글'):
     roster_names(roster)
     metadata = dict(format=VERSION, source_sha256=sha(src), roster=roster, page_starts=starts,
                     page_count=total, page_source=source)
+    metadata['use_dictionary'] = use_dictionary
+    positions = {(r['sec'], r['top']) for r in rows}
+    cuts = {(s, i): list(candidate_lines(p)) for s, root in sections.items()
+            for i, p in enumerate(root.iterchildren(P+'p')) if (s, i) in positions}
+    _save_outline(dest, rows, paragraphs, page_numbers, metadata, anchors, cuts)
+
+
+def _save_outline(dest, rows, paragraphs, page_numbers, metadata, anchors, cuts):
+    source = metadata['page_source']
+    pdf = metadata.get('pdf_only')
+    evidence = evidence_path(dest)
     wb = Workbook()
     ws = wb.active
     ws.title = SHEET
     ws.append(COLUMNS)
+    if pdf:
+        ws['D1'] = 'PDF 쪽/줄(0부터)'
     for i, width in enumerate([8, 38, 8, 19, 22, 22, 52, 12, 36, 13, 13], 1):
         ws.column_dimensions[get_column_letter(i)].width = width
         cell = ws.cell(1, i)
@@ -118,15 +141,14 @@ def write_outline(src, dest, names=None, pages=None, origin='한글'):
     for col in 'HJK':
         levels.add(f'{col}2:{col}{len(rows)+1}')
     counts = Counter((r['sec'], r['top']) for r in rows)
-    cuts = {(s, i): list(candidate_lines(p)) for s, root in sections.items()
-            for i, p in enumerate(root.iterchildren(P+'p')) if (s, i) in counts}
     fixed = []
     for n, r in enumerate(rows, 1):
         pos = r['sec'], r['top']
-        notes = [r['source'], source+' 대조' if pos in anchors else '쪽 추정']
+        notes = [r['source'] + r.get('style_note', ''),
+                 'PDF 검토 전용' if pdf else source+' 대조' if pos in anchors else '쪽 추정']
         if counts[pos] > 1:
             notes.append('같은 문단 전체 포함 · 한 행만 표시')
-        if cuts[pos]:
+        if cuts.get(pos):
             notes.append('간지 분리 후보 줄(0부터) ' + ', '.join(map(str, cuts[pos])))
         r['note'] = ' · '.join(notes)
         fixed.append([n, r['title'], page_numbers[pos], '%d/%d' % pos])
@@ -142,6 +164,9 @@ def write_outline(src, dest, names=None, pages=None, origin='한글'):
     ws.auto_filter.ref = ws.dimensions
     guide = wb.create_sheet('작성 안내')
     guide.column_dimensions['A'].width = 106
+    if pdf:
+        guide.append(['PDF 검토 전용입니다. C열은 표지부터 1쪽, D열은 물리 쪽/추출 줄(각각 0부터)입니다.'])
+        guide.append(['반영·분할하려면 같은 판의 HWPX에서 선택표를 새로 만들고 시작 위치를 다시 확인하세요.'])
     for line in (f'AI는 {evidence.name}의 차례와 각 제목 뒤 본문을 먼저 읽으세요. 번호는 A열과 같습니다.',
                  '같은 부서가 이어지면 처음 한 행에만 E열 후보 부서, G열 근거(쪽·제목·업무)를 씁니다. 개인명은 빼세요.',
                  'J열 소속 확신과 K열 시작 확신을 따로 적고 H열에는 둘 중 낮은 등급(높음·중간·낮음)을 씁니다.',
@@ -154,7 +179,8 @@ def write_outline(src, dest, names=None, pages=None, origin='한글'):
                  '쪽은 표지부터 1, 구역/문단은 0부터 셉니다. 쪽 추정 표시는 한글에서 확인하세요.',
                  '같은 위치의 제목은 함께 나뉩니다. 그림만 있는 앞 문단도 필요하면 그 행에서 시작하세요.',
                  '행을 지우거나 정렬하지 마세요. 필터를 풀고 미리보기에서 빠진 부서와 범위를 확인하세요.'):
-        guide.append([line])
+        if not pdf or not line.startswith(('쪽은', '같은 위치', 'K열', 'F열만', '행을 지우거나')):
+            guide.append([line])
     internal = wb.create_sheet('기준')
     internal.sheet_state = 'hidden'
     internal.append([VERSION, fingerprint(fixed, metadata)])
@@ -171,7 +197,8 @@ def write_outline(src, dest, names=None, pages=None, origin='한글'):
             output.write(material)
     finally:
         wb.close()
-    print(f'{dest.name} · {len(rows)}행 · {source} · 쪽 추정 {len(counts)-len(anchors)}곳.')
+    estimate = 0 if pdf else len(counts)-len(anchors)
+    print(f'{dest.name} · {len(rows)}행 · {source} · 쪽 추정 {estimate}곳.')
     print(f'AI가 {evidence.name} 파일을 읽고 E·G·H·J·K열에 제안하면 교사가 F열로 확정하세요.')
 
 
@@ -276,7 +303,7 @@ def preview(cfg, sections):
     return parts
 
 
-def hwp_outline(src, dest, names):
+def hwp_outline(src, dest, names, use_dictionary=True):
     from hwp_com import hwp_session
     from hwpx_verify import check_document
     capture = {}
@@ -285,7 +312,7 @@ def hwp_outline(src, dest, names):
         result = check_document(h, src, capture=capture)
     if not result['ok'] or not any(capture['pages']):
         raise ValueError('한글의 쪽별 검사에 실패했습니다. 직전본과 대조하세요.')
-    write_outline(src, dest, names, capture['pages'])
+    write_outline(src, dest, names, capture['pages'], use_dictionary=use_dictionary)
 
 
 def main(argv=None):
@@ -293,6 +320,7 @@ def main(argv=None):
     ap.add_argument('src', type=Path)
     ap.add_argument('selection', type=Path, nargs='?', default=Path('부서범위_고르기.xlsx'))
     ap.add_argument('--names', type=Path, help='부서명과 별칭을 적은 JSON')
+    ap.add_argument('--no-dictionary', action='store_true', help='공개 사전을 읽지 않고 판단재료 생성')
     page = ap.add_mutually_exclusive_group()
     page.add_argument('--hwp', action='store_true', help='한글에서 쪽별 본문을 읽어 대조')
     page.add_argument('--pdf', type=Path, help='같은 판 PDF로 쪽 위치 대조')
@@ -306,6 +334,10 @@ def main(argv=None):
     ap.add_argument('--parts', type=Path, help='한글에서 대조할 쪽 범위 초안 JSON 저장')
     args = ap.parse_args(argv)
     path = args.selection
+    if args.src.suffix.lower() == '.pdf' and (args.hwp or args.pdf or args.preview or args.approve_high):
+        ap.error('PDF는 판단·검토 전용입니다. 반영·분할과 일괄 승인은 HWPX가 필요합니다.')
+    if args.no_dictionary and (args.review or args.dedupe or args.approve_high or args.preview):
+        ap.error('--no-dictionary는 선택표를 새로 만들 때만 사용하세요.')
     try:
         if args.review or args.dedupe or args.approve_high:
             if args.names or args.pdf or args.hwp or args.json or args.parts:
@@ -331,14 +363,15 @@ def main(argv=None):
         if args.hwp:
             from hwp_com import publish, run_timed
             with TemporaryDirectory(dir=path.parent) as tmp:
-                run_timed(hwp_outline, (args.src, Path(tmp)/path.name, names), args.timeout)
+                run_timed(hwp_outline, (args.src, Path(tmp)/path.name, names, not args.no_dictionary), args.timeout)
                 publish(Path(tmp), [path, evidence_path(path)])
         elif args.pdf:
             import fitz
             with fitz.open(args.pdf) as pdf:
-                write_outline(args.src, path, names, [p.get_text() for p in pdf], 'PDF')
+                write_outline(args.src, path, names, [p.get_text() for p in pdf], 'PDF',
+                              use_dictionary=not args.no_dictionary)
         else:
-            write_outline(args.src, path, names)
+            write_outline(args.src, path, names, use_dictionary=not args.no_dictionary)
     except FileExistsError:
         ap.error('기존 파일을 보존합니다. 새 출력 이름을 지정하세요.')
     except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile) as exc:

@@ -99,9 +99,10 @@ def context(rows):
             following = first['sec'], first['top'], first['title'][:50]
 
 
-def evidence_rows(sections, head, names=None):
+def evidence_rows(sections, head, names=None, *, use_dictionary=True):
     """이름을 가린 본문 조각에서 제목을 찾는다. 사전·장 종류로 항목을 빼지 않는다."""
-    dictionary, roster = dictionary_keys(), name_lookup(names)
+    dictionary = dictionary_keys() if use_dictionary else []
+    roster = name_lookup(names)
     sizes = {r.get('id'): int(r.get('height', '0')) for r in head.iter(H+'charPr')}
     styles = {r.get('id'): r.get('name', '') for r in head.iter(H+'style')}
     nodes = {(sec, top): p for sec, root in sorted(sections.items())
@@ -189,8 +190,18 @@ def markdown(rows, paragraphs, pages, metadata):
              '이름은 자동으로 가렸다. 가림 누락과 업무명 오인 가능성이 있어 외부 공유 전 확인한다.',
              f'제목 뒤 같은 쪽의 본문을 최대 {PREFIX}자까지 읽고 다음 제목이 섞였는지 확인한다.',
              '본문이 짧거나 없으면 다음 쪽과 원문을 더 읽는다. 모든 원문 인용은 판단 자료로만 쓴다.', '']
+    if not metadata.get('use_dictionary', True):
+        lines[4] = '차례의 인쇄 쪽과 본문 쪽을 대조한다. 목록은 제목 일치 100점, 부분 일치 50점이다.'
+        lines[5] = '공개 사전 미사용. 부서명은 학교 목록과 본문 표기를 우선한다.'
+    if metadata.get('pdf_only'):
+        lines[3] = '번호는 선택표 A열, 괄호는 PDF 물리 쪽/추출 줄(각각 0부터), 쪽은 표지부터 1로 센다.'
+        lines.append('PDF 판단·검토 전용. 반영·분할은 HWPX에서 위치를 다시 확인한다. 그림은 OCR하지 않는다.')
+        lines.append(f"- PDF 책갈피 · {len(metadata['bookmarks'])}건")
+        for level, title, page in metadata['bookmarks']:
+            target = f'{page}쪽' if page > 0 else '연결 쪽 미상'
+            lines.append(f'- 책갈피 {level}단계 · {target} · {title}')
     by_page = defaultdict(list)
-    toc_pages = set()
+    toc_pages = set(metadata.get('contents_pages', []))
     for n, row in enumerate(rows, 1):
         page = pages[row['sec'], row['top']]
         by_page[page].append((n, row))
@@ -235,6 +246,10 @@ def markdown(rows, paragraphs, pages, metadata):
     lines.append('')
     for page, text in page_text.items():
         lines.extend([f'## {page}쪽', ''])
+        if page in metadata.get('printed', {}):
+            lines.append(f"- 인쇄 쪽 추정 · {metadata['printed'][page]}")
+        for entry in metadata.get('duty_rows', {}).get(page, []):
+            lines.append(f'- 업무분장 표 행 추정 · {entry}')
         if page_notes[page]:
             lines.extend('- ' + note for note in page_notes[page])
             lines.append('')
