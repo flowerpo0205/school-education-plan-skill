@@ -2,7 +2,7 @@
 
 | 단계 | 하는 일 | 입력 | 산출물 | 담당 | 쓰는 스크립트 |
 |---|---|---|---|---|---|
-| 0 | 원본 보관, 장·절 위치 기록 | 기존 계획 HWPX | 작업 사본, 문서 지도 | 교육과정부장 | `hwpx2txt.py` |
+| 0 | 도구 점검, 원본 보관, 장·절 위치 기록 | 기존 계획 HWPX | 작업 사본, 문서 지도 | 교육과정부장 | `check_env.py`, `hwpx2txt.py` |
 | 1 | 서식 진단, 한 장 시험 후 정리 | 사본, 서식 기준 | 서식 정리본 | 교육과정부장 | `fmt_scan.py`, `normalize.py` |
 | 2 | 연도·근거·학사일정·시수·평가 갱신 | 정리본, 일정표, 학교평가 | 최신 작업본 | 교육과정부장 | `year_scan.py`, `year_plan.py`, `year_apply.py`, `table_fill.py` 등 |
 | 3 | 교육청 주요업무와 본문 대조 | 작업본, 서울교육 등 상위문서 | `반영목록.xlsx` | 교육과정부장 | `hwpx2txt.py`, 엑셀에서 검토 |
@@ -11,9 +11,109 @@
 | 6 | 표시 문구 보완, 회신 합치기와 점검 | 배포 당시 반영본, 배포기록, 회신 | 수합본, 회신현황, 요청점검표 | 부서 회신 → 교육과정부장 수합 | `dept_merge.py`, `dept_check.py` |
 | 7 | 표시·메모 정리, 차례·쪽 번호와 열림 확인 | 검토한 수합본, 확정 일정 | 최종 HWPX, 필요시 PDF | 교육과정부장 | 한글에서 편집, `dept_check.py`, `try_render.py` |
 
-## 시작하기
+## 0단계 도구 점검
 
-스킬을 `~/.claude/skills/학교교육계획`에 둡니다. Python 3.11 이상으로 스킬 폴더에서 `python -m pip install -r requirements.txt`를 실행합니다. HWPX와 엑셀 처리는 `lxml`, `openpyxl`, PDF 대조는 `PyMuPDF`를 씁니다. 한글 변환·열림 확인·PDF 출력은 Windows에 설치한 한컴오피스 한글(COM)과 `pywin32`가 필요합니다.
+처음 받았거나 PC를 바꿨다면 **스킬 폴더**에서 아래 명령을 실행합니다. 이 문서의 PowerShell 예시는 스킬을 `~/.claude/skills/학교교육계획`에 둔 경우입니다. 다른 위치에 두었다면 아래 예시의 `$도구` 경로를 맞춥니다.
+
+~~~powershell
+python scripts/check_env.py
+~~~
+
+점검기는 프로그램을 설치하지 않고 한글 실행이나 MCP 설정 변경도 하지 않습니다. `python` 명령이 없으면 먼저 Python 3.11 이상을 설치합니다.
+
+- [ ] **Python 패키지**를 모두 불러왔나요? 빠진 패키지가 있으면 아래 설치 명령을 실행한 뒤 다시 점검합니다.
+- [ ] **한글 COM**이 등록되어 있나요? 등록 여부만으로는 문서가 열리는지 알 수 없습니다. 작업 사본을 만든 뒤 `dept_check.py`로 실제 열림과 쪽 수를 확인합니다.
+- [ ] **HWPX 스킬 또는 kordoc**을 쓸 수 있나요? 점검기는 기본 스킬 폴더에서 이름에 `hwpx`가 들어간 스킬을 찾고, 실행 경로와 현재 폴더에서 kordoc을 찾습니다. 미확인이면 앱에 연결된 스킬·MCP도 확인합니다. 둘 다 없으면 아래 권장 도구 안내를 따릅니다.
+
+필수 항목이 빠지면 점검 명령이 종료 코드 1을 반환합니다. 한글 COM만 없거나 권장 도구를 찾지 못해도 [한글 없이 가능한 작업](#한글이-없는-환경)은 진행할 수 있습니다.
+
+## 필요한 도구
+
+### 필수 · 변환부터 최종 확인까지
+
+- **Windows와 한컴오피스 한글(COM)**이 있어야 이 스킬의 `convert.py`로 HWP를 변환하고, 한글에서 실제 쪽 배치를 확인하거나 PDF를 출력할 수 있습니다. 한글 자동화는 한 번에 하나씩 실행합니다.
+- **Python 3.11 이상**을 사용합니다. 스킬 폴더에서 아래 명령으로 HWPX 처리용 `lxml`, 엑셀용 `openpyxl`, PDF 대조용 `PyMuPDF`, Windows의 한글 자동화용 `pywin32`를 설치합니다.
+
+~~~powershell
+python -m pip install -r requirements.txt
+~~~
+
+### 권장 · HWPX 스킬 또는 kordoc
+
+Claude Code나 Codex에서 이미 쓰는 `hwpx` 스킬이 있으면 함께 사용합니다. **없으면 [kordoc](https://github.com/chrisryugj/kordoc#설치)을 권장합니다.** [npm 패키지](https://www.npmjs.com/package/kordoc)는 MIT 라이선스이며 [Node.js](https://nodejs.org/ko/download) 20 이상이 필요합니다. 필요한 방법을 골라 쓰세요.
+
+| 사용 목적 | 실행할 명령 |
+|---|---|
+| 명령줄에서 바로 쓰기 | `npx kordoc --help`로 확인합니다. 전역 설치가 필요 없습니다. |
+| 프로젝트에 설치해 두기 | 사용할 프로젝트 폴더에서 `npm install kordoc`을 실행합니다. |
+| Claude Code나 Codex에 MCP 서버 연결 | `npx -y kordoc setup`을 실행해 사용할 앱을 선택하고 앱을 다시 시작합니다. |
+
+다른 폴더에 설치했거나 `npx`로만 쓰면 점검기에 ‘미확인’으로 나올 수 있습니다. 프로젝트 폴더에서 `npx kordoc --help`가 열리면 다시 설치할 필요가 없습니다.
+
+<details>
+<summary>자동 등록 대신 직접 연결할 때 쓰는 MCP 설정</summary>
+
+사용하는 앱의 설정에 `kordoc` 항목만 추가합니다. 이미 등록했다면 이 단계는 건너뜁니다.
+
+**Claude Code**에서는 [프로젝트 폴더의 `.mcp.json`](https://code.claude.com/docs/en/mcp#project-scope)에 아래와 같이 등록합니다. 기존 `mcpServers`가 있으면 그 안에 합칩니다.
+
+~~~json
+{
+  "mcpServers": {
+    "kordoc": { "command": "npx", "args": ["-y", "kordoc", "mcp"] }
+  }
+}
+~~~
+
+**Codex**에서는 `codex mcp add kordoc -- npx -y kordoc mcp`를 실행하거나 [`~/.codex/config.toml`](https://developers.openai.com/codex/mcp/)에 아래 내용을 추가합니다.
+
+~~~toml
+[mcp_servers.kordoc]
+command = "npx"
+args = ["-y", "kordoc", "mcp"]
+~~~
+
+앱을 다시 시작하고 kordoc의 `parse_document`, `compare_documents` 등이 도구 목록에 보이는지 확인합니다.
+
+</details>
+
+### 한글이 없는 환경
+
+| 할 일 | 한글 없이 할 수 있는 범위 |
+|---|---|
+| 자료 읽기와 신구대조 | kordoc으로 HWP·HWPX에서 글과 표를 Markdown으로 추출하고 두 문서의 본문과 표 셀을 비교합니다. |
+| 작업 사본 만들기 | kordoc으로 HWP 5.x를 HWPX로 변환하거나 Markdown에서 새 HWPX를 만듭니다. HWP 3.x는 글과 표만 변환됩니다. |
+| 서식을 살려 문구 수정하기 | HWPX에서 뽑은 Markdown을 편집한 뒤 `patch`로 변경을 반영합니다(라운드트립). 건너뛴 항목이 있는지 확인합니다. |
+| 승인 문구 반영·부서별 분할·수합 | HWPX가 있으면 이 스킬의 Python 스크립트로 진행합니다. 연도 검색에는 같은 판의 PDF도 필요합니다. |
+| 쪽 배치 미리 보기 | kordoc의 SVG로 살펴봅니다. 실제 한글의 줄바꿈·쪽 나눔과 다를 수 있습니다. |
+| **실제 열림과 최종 쪽 확인** | **한글이 설치된 Windows PC에서 진행합니다.** 배포 전·수합 후·마감 때 한글로 열어 쪽 수, 표 끝, 줄바꿈을 확인합니다. 최종 PDF가 필요하면 한글에서 출력합니다. |
+
+<details>
+<summary>kordoc 명령 예시 보기</summary>
+
+학교 프로젝트의 작업 사본 폴더에서 필요한 줄만 실행합니다. 파일명은 실제 사본에 맞추고 출력에는 새 이름을 씁니다.
+
+~~~powershell
+npx kordoc 문서.hwpx -o 문서.md
+npx kordoc compare 구버전.hwp 신버전.hwpx
+npx kordoc to-hwpx 문서.hwp -o 문서.hwpx
+npx kordoc generate 보고서.md --preset 보고서 -o 보고서.hwpx
+npx kordoc render 결재문서.hwpx -o 미리보기.svg
+~~~
+
+`compare`는 차이가 있으면 종료 코드 1을 반환합니다. 서식을 유지하려면 첫 명령으로 추출한 `편집.md`를 고친 다음 두 번째 명령으로 패치합니다. 4단계에서 승인 문구를 빨간색으로 표시하고 검토 메모를 달 때는 기존 절차대로 `apply_changes.py`를 씁니다.
+
+~~~powershell
+npx kordoc 원본.hwpx --keep-layout-tables -o 편집.md
+# 편집.md의 문구를 고친 뒤 실행
+npx kordoc patch 원본.hwpx 편집.md -o 반영.hwpx
+~~~
+
+설치와 기본 예시는 [kordoc README](https://github.com/chrisryugj/kordoc#빠른-시작), 패치·비교·렌더와 MCP 등록은 [상세 사용법](https://github.com/chrisryugj/kordoc/blob/main/docs/usage.md)에서 확인할 수 있습니다.
+
+</details>
+
+## 원본 보관과 작업 폴더 준비
 
 [전체 스크립트의 입력·출력과 실행 예시](references/도구.md) · [작업 지침](SKILL.md) · [단계별 함정](references/함정.md)
 
@@ -28,7 +128,7 @@
 06 최종       확인을 마친 HWPX와 PDF
 ~~~
 
-- 원본은 보관하고 매번 새 번호로 저장합니다. 변경 전 목록을 먼저 보여 주고 단계마다 확인받습니다. 원본이 HWP라면 한글에서 HWPX로 저장하거나 `convert.py`로 사본을 변환합니다.
+- 원본은 보관하고 매번 새 번호로 저장합니다. 변경 전 목록을 먼저 보여 주고 단계마다 확인받습니다. 원본이 HWP라면 한글에서 HWPX로 저장하거나 `convert.py`로 사본을 변환합니다. 한글이 없으면 위의 `to-hwpx`로 작업 사본을 만들고 한글 확인이 남았다고 기록합니다.
 - 개인정보와 학교별 자료는 저장소에 넣지 않습니다. 부서별 파일을 한글에서 열어 범위, 메모, 미리보기, 불필요한 첨부를 확인합니다. 각 부서에 해당 폴더만 전달합니다.
 
 ## 3~4단계에서 먼저 반영하기
@@ -69,6 +169,7 @@ python "$도구\dept_detect.py" $반영본 $설정
 
 ~~~powershell
 python "$도구\dept_split.py" $반영본 $변경 $설정 $회차
+# 배포 전 한글이 설치된 Windows PC에서 확인
 python "$도구\dept_check.py" $반영본 "$회차\배포" --out "$회차\배포확인.json"
 ~~~
 
@@ -83,6 +184,7 @@ python "$도구\dept_check.py" $반영본 "$회차\배포" --out "$회차\배포
 ~~~powershell
 $결과 = "05 부서 제출\1차수합"
 python "$도구\dept_merge.py" $반영본 $회차 $결과
+# 수합 후 한글이 설치된 Windows PC에서 확인
 python "$도구\dept_check.py" $반영본 "$결과\수합본.hwpx" --out "$결과\수합확인.json"
 ~~~
 
@@ -91,6 +193,7 @@ python "$도구\dept_check.py" $반영본 "$결과\수합본.hwpx" --out "$결�
 - 확인이 끝나면 한글에서 표시와 메모를 정리하고 학사력·차례·쪽 번호를 맞춥니다. `06 최종`에 새 이름으로 저장한 뒤 한글에서 다시 열어 첫 쪽과 끝 쪽, 표와 쪽 넘김을 확인합니다.
 
 ~~~powershell
+# 마감 때 한글이 설치된 Windows PC에서 확인
 python "$도구\dept_check.py" "06 최종\v10_최종.hwpx" --out "06 최종\열림확인.json"
 ~~~
 
