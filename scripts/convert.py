@@ -4,14 +4,38 @@
 - gencache.EnsureDispatch는 캐시가 깨져 오류가 날 수 있어 dynamic.Dispatch를 쓴다.
 - txt는 cp949로 저장된다. 읽을 때 cp949로 디코드.
 """
-import os, sys, shutil, win32com.client
-src, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-os.makedirs(out, exist_ok=True)
-base = os.path.splitext(os.path.basename(src))[0]
-cp = os.path.join(out, base + '_사본.hwp'); shutil.copy2(src, cp)
-hwp = win32com.client.dynamic.Dispatch("HWPFrame.HwpObject")
-hwp.RegisterModule("FilePathCheckDLL", "FilePathCheckerModule")
-print("open", hwp.Open(cp, "HWP", "forceopen:true"), "pages", hwp.PageCount)
-print("txt", hwp.SaveAs(os.path.join(out, base + '.txt'), "TEXT", ""))
-print("hwpx", hwp.SaveAs(os.path.join(out, base + '.hwpx'), "HWPX", ""))
-hwp.Clear(1); hwp.Quit()
+import argparse
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+
+from hwp_com import check_outputs, open_document, publish
+
+
+def convert(src, out):
+    if not src.is_file() or src.suffix.lower() != '.hwp':
+        raise ValueError('변환할 HWP 파일을 확인하세요.')
+    out = out.absolute()
+    paths = [out / (src.stem + suffix) for suffix in ('_사본.hwp', '.txt', '.hwpx')]
+    check_outputs(paths)
+    out.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out) as tmp:
+        folder = Path(tmp)
+        copy = folder / paths[0].name
+        shutil.copyfile(src, copy)
+        with open_document(copy, 'HWP') as h:
+            for dst, fmt in zip(paths[1:], ('TEXT', 'HWPX')):
+                if not h.SaveAs(str(folder / dst.name), fmt, ''):
+                    raise OSError(f'{fmt} 저장 실패')
+        publish(folder, paths)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('src', type=Path)
+    parser.add_argument('out', type=Path)
+    args = parser.parse_args()
+    try:
+        convert(args.src, args.out)
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f'{exc}\n')

@@ -75,6 +75,10 @@ def text(p):
     return ''.join(''.join(t.itertext()) for t in p.iter(P+'t')).strip()
 
 
+def in_memo(node):
+    return any(field.get('type') == 'MEMO' for field in node.iterancestors(P+'fieldBegin'))
+
+
 def clear_lines(p):
     if p.find('.//'+P+'pic') is None and p.find('.//'+P+'tbl') is None:
         for line in p.findall(P+'linesegarray'):
@@ -89,13 +93,39 @@ def pack(path, entries):
                 z.writestr(n, data)
 
 
-def save_book(src, dst, sections):
+def save_book(src, dst, sections, head=None):
     # 수합본에는 부서에서 보낸 첨부물, 매크로, 메타데이터를 복사하지 않는다.
     with zipfile.ZipFile(src) as z:
         data = {n: z.read(n) for n in z.namelist()}
+    if head is not None:
+        data[HEAD] = ser(head)
     for i, root in sections.items():
         data[f'Contents/section{i}.xml'] = ser(root)
     pack(dst, data)
+
+
+class ColorStyles:
+    """기존 글자 모양은 두고 색만 다른 사본을 목록 끝에 한 번씩 붙인다."""
+
+    def __init__(self, head, color='#FF0000'):
+        if not re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
+            raise ValueError('표시색은 #FF0000처럼 적으세요.')
+        self.color = color.upper()
+        self.props = head.find('.//' + H + 'charProperties')
+        self.ids = {}
+
+    def marked(self, cid):
+        if cid not in self.ids:
+            if (self.props is None or not cid.isdigit() or int(cid) >= len(self.props)
+                    or self.props[int(cid)].get('id') != cid):
+                raise ValueError('글자 모양 번호와 목록 순서를 확인하세요.')
+            item = copy.deepcopy(self.props[int(cid)])
+            self.ids[cid] = str(len(self.props))
+            item.set('id', self.ids[cid])
+            item.set('textColor', self.color)
+            self.props.append(item)
+            self.props.set('itemCnt', str(len(self.props)))
+        return self.ids[cid]
 
 
 def single_section(sections, d):

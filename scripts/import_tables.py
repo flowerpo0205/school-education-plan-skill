@@ -6,9 +6,9 @@
 사용: python import_tables.py 입력.hwpx 출력.hwpx imports.json   (examples/imports.json)
 imports.json
   sources: {"이름": "경로.hwpx"}  · 표 번호는 그 문서의 바깥 표 순서(0부터)
-  swap:    [{"sec":0,"top":173,"src":"평가서","table":5}]            옛 표를 새 표로 바꿈
-  insert:  [{"after":[0,173],"heading_from":[0,172],"heading":"새 소제목","container_from":[0,173],"src":"평가서","table":1}]
-  delete:  [[1,2]]                                                   최상위 문단 삭제(옛 도형 등)
+  swap:    [{"sec":0,"top":4,"src":"평가서","table":0}]            옛 표를 새 표로 바꿈
+  insert:  [{"after":[0,4],"heading_from":[0,3],"heading":"새 소제목","container_from":[0,4],"src":"평가서","table":1}]
+  delete:  [[0,7]]                                                   최상위 문단 삭제(옛 도형 등)
 번호는 모두 고치기 전 문서 기준. 가져온 뒤 col_widths.py로 칸 너비를, PDF로 모양을 확인한다.
 """
 import sys, re, copy, json, zipfile

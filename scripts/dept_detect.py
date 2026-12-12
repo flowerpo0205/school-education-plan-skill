@@ -4,16 +4,13 @@
 구역·최상위 문단은 0부터 센다. start는 포함하고 end는 포함하지 않는다.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import zipfile
 
-from lxml import etree
+from dept_hwpx import H, HEAD, P, SECTION, in_memo, sha, xml
 
-P = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
-H = '{http://www.hancom.co.kr/hwpml/2011/head}'
 CHAPTER = re.compile(r'^(?:([Ⅰ-Ⅻ]|[IVX]+)[.．장]|제?(\d+)장)')
 GROUP = re.compile(r'각?(?:부서별|부별|부서)(?:.{0,22}(?:계획|운영|활동|업무|사업))?')
 LABEL = re.compile(r'(?:([0-9]{1,2})[.．)])?(.+?)(?:운영계획)?$')
@@ -25,12 +22,13 @@ def compact(text):
 
 
 def headings(root, sizes):
-    # 표·글상자 안쪽도 읽되, 한 셀을 최상위 문단으로 잘못 세지 않는다.
+    # 표·글상자 안쪽도 읽되, 부서 이름을 언급한 검토 메모는 표지로 세지 않는다.
     for index, p in enumerate(root.iterchildren(P + 'p')):
-        title = compact(''.join(''.join(t.itertext()) for t in p.iter(P + 't')))
+        title = compact(''.join(''.join(t.itertext()) for t in p.iter(P + 't') if not in_memo(t)))
         if not title or len(title) > 48 or title[-1].isdigit():  # 쪽 번호가 붙은 차례 제외
             continue
-        size = max((sizes.get(r.get('charPrIDRef'), 0) for r in p.iter(P + 'run')), default=0)
+        size = max((sizes.get(r.get('charPrIDRef'), 0) for r in p.iter(P + 'run') if not in_memo(r)),
+                   default=0)
         score = 4 * (size >= 1400) + 2 * (p.find('.//' + P + 'drawText') is not None)
         score += p.get('pageBreak') == '1'
         yield index, title, score
@@ -75,12 +73,11 @@ def detect(src, names=None):
 
     best, limits, warnings = {}, {}, []
     with zipfile.ZipFile(src) as z:
-        head = etree.fromstring(z.read('Contents/header.xml'))
-        sizes = {r.get('id'): int(r.get('height')) for r in head.iter(H + 'charPr')}
-        secs = sorted(int(m[1]) for n in z.namelist()
-                      if (m := re.fullmatch(r'Contents/section(\d+)\.xml', n)))
+        head = xml(z, HEAD)
+        sizes = {r.get('id'): int(r.get('height', '0')) for r in head.iter(H + 'charPr')}
+        secs = sorted(int(m[1]) for n in z.namelist() if (m := SECTION.fullmatch(n)))
         for sec in secs:
-            root = etree.fromstring(z.read(f'Contents/section{sec}.xml'))
+            root = xml(z, f'Contents/section{sec}.xml')
             marks, limits[sec] = scan_section(root, sec, sizes, lookup)
             del root
             for mark in marks:
@@ -113,12 +110,8 @@ def detect(src, names=None):
         warnings.append(f'{name} 표지를 찾지 못함. 범위 직접 지정 필요')
     if not departments:
         warnings.append('부서 표지를 찾지 못함. --names로 다시 찾거나 범위 직접 지정 필요')
-    digest = hashlib.sha256()
-    with open(src, 'rb') as f:
-        for block in iter(lambda: f.read(1024 * 1024), b''):
-            digest.update(block)
-    return dict(source_sha256=digest.hexdigest(), confirmed=False, deadline='', departments=departments,
-                replacements=[], warnings=warnings)
+    return dict(source_sha256=sha(Path(src)), confirmed=False, deadline='', departments=departments,
+                reference_tables=[], warnings=warnings)
 
 
 def main():

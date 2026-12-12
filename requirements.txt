@@ -1,0 +1,4 @@
+lxml
+openpyxl
+PyMuPDF
+pywin32; sys_platform == "win32"

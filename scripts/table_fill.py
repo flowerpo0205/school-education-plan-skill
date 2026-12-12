@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """표 셀을 주소(행,열)로 채우고, 필요하면 뒤쪽 행을 지운다.
 사용: python table_fill.py 입력.hwpx 출력.hwpx spec.json
-spec.json: [{"sec":2, "top":394, "check":"1학기", "cells":{"1,1":"22일", ...}, "keep_rows": null}, ...]
+spec.json: [{"sec":1, "top":2, "check":"1학기", "cells":{"1,1":"4일", ...}, "keep_rows": null}, ...]
  - check: 표 글 안에 있어야 하는 문자열(엉뚱한 표를 고치지 않도록)
  - keep_rows: 숫자면 그 행 수만 남기고 뒤 행을 지움(rowCnt 고침). 병합 셀이 걸친 표에는 쓰지 말 것.
 """

@@ -5,6 +5,7 @@
 import argparse
 from collections import Counter
 import copy
+from difflib import SequenceMatcher
 from pathlib import Path
 import re
 import subprocess
@@ -13,7 +14,7 @@ import tempfile
 import zipfile
 
 from lxml import etree as ET
-from dept_hwpx import (HEAD, P, SECTION, clear_lines, load, read_sections, report,
+from dept_hwpx import (H, HEAD, P, SECTION, clear_lines, in_memo, load, read_sections, report,
                        save_book, scope, sha, text, validate, xml)
 
 
@@ -39,31 +40,37 @@ def chars(slots):
 
 
 def replace_text(slots, new):
-    # 한글이 저장하면서 run을 재분할해도 기존 글자 모양과 공통 앞뒤 글자는 보존한다.
+    # 앞뒤 두 곳을 고쳐도 그 사이의 확정 문구와 표시 색은 배포본의 run에 남겨 둔다.
     old = chars(slots)
     if old == new:
         return
     if not slots:
         raise ValueError('빈 글자 영역에 개체 또는 문장 추가')
-    start = 0
-    while start < min(len(old), len(new)) and old[start] == new[start]:
-        start += 1
-    end = 0
-    while end < min(len(old), len(new)) - start and old[-end-1] == new[-end-1]:
-        end += 1
-    pos, inserted = 0, False
-    for node, field in slots:
-        s = getattr(node, field) or ''
-        left = s[:max(0, start-pos)]
-        right = s[max(0, len(old)-end-pos):]
-        add = ''
-        if not inserted and (start < pos + len(s) or (start == len(old) == pos + len(s))):
-            add = new[start:len(new)-end]
-            inserted = True
-        setattr(node, field, left + add + right)
-        pos += len(s)
+    if len(slots) == 1:
+        node, field = slots[0]
+        setattr(node, field, new)
+        return
+    owners = [i for i, (node, field) in enumerate(slots) for _ in (getattr(node, field) or '')]
+    pieces = [[] for _ in slots]
+    for action, a, b, x, y in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if action == 'equal':
+            for i in range(a, b):
+                pieces[owners[i]].append(old[i])
+        elif action != 'delete':
+            where = owners[min(a, len(owners)-1)] if owners else 0
+            pieces[where].append(new[x:y])
+    for (node, field), strings in zip(slots, pieces, strict=True):
+        setattr(node, field, ''.join(strings))
     if chars(slots) != new:
         raise ValueError('수정 문장 대조 실패')
+
+
+def body_paragraphs(top):
+    return (p for p in top.iter(P+'p') if not in_memo(p))
+
+
+def memos(top):
+    return [text(n) for n in top.iter(P+'fieldBegin') if n.get('type') == 'MEMO']
 
 
 def structure(root):
@@ -71,7 +78,7 @@ def structure(root):
     tags = {P+k for k in ('p', 'tbl', 'tr', 'tc', 'cellAddr', 'cellSpan', 'subList',
                           'pic', 'drawText', 'header', 'footer', 'secPr', 'container')}
     for e in root.iter():
-        if e.tag in tags:
+        if e.tag in tags and not in_memo(e):
             yield (e.tag, e.getparent().tag, tuple(e.get(k) for k in
                    ('rowCnt', 'colCnt', 'rowAddr', 'colAddr', 'rowSpan', 'colSpan')))
 
@@ -81,31 +88,121 @@ def style(p):
             tuple(run.get('charPrIDRef') for run in p.findall(P+'run')))
 
 
-def compare_part(src, reply, original):
+def colors(head):
+    return {c.get('id'): c.get('textColor', '#000000').upper() for c in head.iter(H+'charPr')}
+
+
+def colored_lines(top, palette):
+    """셀·문단·탭 경계를 지키면서 글자마다 해당 파일의 글자색을 읽는다."""
+    for p in body_paragraphs(top):
+        for slots in paragraph_parts(p)[1]:
+            ink = []
+            for node, field in slots:
+                run = next(node.iterancestors(P+'run'))
+                ink.extend([palette.get(run.get('charPrIDRef', '0'))] * len(getattr(node, field) or ''))
+            yield chars(slots), ink
+
+
+def check_applied(item, before, after):
+    # 한 표에 여러 안건이 있어도 해당 셀의 해당 문구만 대조한다.
+    new, old, color = item['new'], item['old'], item['color'].upper()
+    hits = [i for i, (s, _) in enumerate(before) if new and new in s]
+    if len(hits) != 1:
+        return '직접 확인', '직접 확인'
+    i = hits[0]
+    left, right = before[i][0], after[i][0]
+    if left.count(new) != 1:
+        return '직접 확인', '직접 확인'
+    if not right:
+        result = '삭제·확인'
+    elif old and right == left.replace(new, old, 1):
+        result = '이전 문구 복원·확인'
+    elif right.count(new) == 1:
+        result = '반영 유지' if left == right else '반영 문구 포함·확인'
+    else:
+        result = '반영 후 수정·확인'
+    if not color:
+        return result, '표시 없음'
+    if right.count(new) != 1:
+        ink = after[i][1]
+        if None in ink:
+            return result, '직접 확인'
+        return result, '문구 변경·표시 확인' if color in ink else '표시 정리'
+    start, end = left.index(new), right.index(new)
+    a = before[i][1][start:start+len(new)]
+    b = after[i][1][end:end+len(new)]
+    if None in a or None in b or color not in a:
+        return result, '직접 확인'
+    if color not in b:
+        return result, '표시 정리'
+    if a == b:
+        return result, '표시 유지'
+    return result, '표시 남음·확인'
+
+
+def review_reply(d, sent, got, sent_colors, reply_colors):
+    # 한글에서 저장할 때 서식 번호가 바뀔 수 있다. 수합본의 색으로 회신을 판정하지 않는다.
+    marks = {'#FF0000'} | {item['color'].upper() for item in d['items'] if item.get('color')}
+    lines = []
+    counts = []
+    for root, palette in [(sent, sent_colors), (got, reply_colors)]:
+        blocks = [list(colored_lines(top, palette)) for top in root]
+        lines.append(blocks)
+        totals = Counter(c for block in blocks for _, ink in block for c in ink)
+        counts.append('확인 필요' if None in totals else str(sum(totals[c] for c in marks)))
+
+    results = []
+    legacy = None
+    for item in d['items']:
+        if item.get('status') not in ('반영', '메모'):
+            if legacy is None:
+                legacy = sentences(sent), sentences(got)
+            result = check_sentence(item, *legacy)
+            results.append((result, '', ''))
+            continue
+        i = item['top'] - d['start']
+        if item['sec'] != d['sec'] or not 0 <= i < len(sent):
+            raise ValueError('담당 범위 밖 변경 항목')
+        if item['status'] == '반영':
+            result, mark = check_applied(item, lines[0][i], lines[1][i])
+            results.append((result, mark, ''))
+        else:
+            result = check_sentence(item, sentences([sent[i]]), sentences([got[i]]))
+            prefix = f"[반영목록 {item['id']}]"
+            a, b = ([s for s in memos(top) if s.startswith(prefix)] for top in (sent[i], got[i]))
+            memo = '메모 유지' if len(a) == 1 and a == b else '메모 변경·삭제 확인'
+            results.append((result, '', memo))
+    return '→'.join(counts), results
+
+
+def compare_part(src, reply, original, d):
     """한 부서 전체를 검사한 뒤에만 변경본을 돌려준다. 다른 부서와 서식 ID를 공유하지 않는다."""
     with zipfile.ZipFile(src) as z, zipfile.ZipFile(reply) as r:
         fname = 'Contents/section0.xml'
+        reply_head = xml(r, HEAD)
         if ([n for n in r.namelist() if SECTION.fullmatch(n)] != [fname]
-                or xml(r, HEAD).get('secCnt') != '1'):
+                or reply_head.get('secCnt') != '1'):
             raise ValueError('범위 밖 구역 또는 전체 문서')
         if len(r.namelist()) != len(set(r.namelist())) or r.testzip():
             raise ValueError('회신 압축 파일 오류')
         sent, got = xml(z, fname), xml(r, fname)
-        if not len(got) or text(sent[0]) != text(got[0]):
+        if not len(got) or body_text(sent[0]) != body_text(got[0]):
             raise ValueError('다른 부서 또는 표지 변경')
-        if list(structure(sent)) != list(structure(got)) or len(original) != len(sent):
+        if (list(structure(sent)) != list(structure(got)) or len(original) != len(sent)
+                or len(sent) != len(got) or any(p.tag != P+'p' for p in got)):
             raise ValueError('범위 또는 문단·표·그림 구조 변경')
         assets = lambda f: {n: f.getinfo(n).CRC for n in f.namelist() if n.startswith('BinData/')}
         if sorted(assets(z).values()) != sorted(assets(r).values()):
             raise ValueError('그림 또는 첨부 변경')
         header_change = z.read(HEAD) != r.read(HEAD)
+        sent_colors, reply_colors = colors(xml(z, HEAD)), colors(reply_head)
     # 정확한 원본 위치에만 쓴다. 회신 파일의 여백·머리말·필드·그림·서식 번호를 이식하지 않는다.
     updated = [copy.deepcopy(p) for p in original]
     if any(text(a) != text(b) for a, b in zip(original, sent)):
         raise ValueError('배포본과 수합 기준본 불일치')
     fmt, changed = 0, 0
-    for before, after, target in zip(sent, got, updated):
-        for a, b, dest in zip(before.iter(P+'p'), after.iter(P+'p'), target.iter(P+'p'), strict=True):
+    for before, after, target in zip(sent, got, updated, strict=True):
+        for a, b, dest in zip(*map(body_paragraphs, (before, after, target)), strict=True):
             if style(a) != style(b):
                 fmt += 1
             keys, old = paragraph_parts(a)
@@ -131,12 +228,18 @@ def compare_part(src, reply, original):
         if attrs(sent) != attrs(got):
             extra.append('용지·표·개체 속성 차이')
             break
-    return updated, changed, ', '.join(extra) or '동일'
+    marks, reviews = review_reply(d, sent, got, sent_colors, reply_colors)
+    if memos(sent) != memos(got):
+        extra.append('메모 차이·회신 원본 확인')
+    return updated, changed, ', '.join(extra) or '동일', marks, reviews
+
+
+def body_text(top):
+    return [chars(slots) for p in body_paragraphs(top) for slots in paragraph_parts(p)[1]]
 
 
 def sentences(paragraphs):
-    return [re.sub(r'\s+', '', chars(slots)) for top in paragraphs for p in top.iter(P+'p')
-            for slots in paragraph_parts(p)[1]]
+    return [re.sub(r'\s+', '', s) for top in paragraphs for s in body_text(top)]
 
 
 def check_sentence(item, before, after):
@@ -182,7 +285,8 @@ def merge(src, batch, out, inbox=None, normalize=False):
         if sha(sent) != d['sha256'] or d['reply'] != f'{name}_회신.hwpx':
             raise ValueError(f'{name} 배포 파일 또는 파일명 규칙 변경')
         matches = [p for p in replies if p.stem.casefold().startswith(f'{name}_회신'.casefold())]
-        status, reason, fmt, changed = '미회신', '', '', 0
+        status, reason, fmt, changed, marks = '미회신', '', '', 0, ''
+        reviews = []
         if len(matches) > 1:
             status, reason = '보류', '여러 회신 중 최종본 선택 필요'
         elif matches and matches[0].name != d['reply']:
@@ -190,13 +294,12 @@ def merge(src, batch, out, inbox=None, normalize=False):
         elif matches:
             original = scope(sections, d)
             try:
-                updated, changed, fmt = compare_part(sent, matches[0], original)
+                updated, changed, fmt, marks, reviews = compare_part(sent, matches[0], original, d)
             except ValueError as exc:
                 status, reason = '보류', str(exc)
             except (OSError, RuntimeError, KeyError, ET.XMLSyntaxError, zipfile.BadZipFile):
                 status, reason = '보류', '압축 파일 또는 XML 오류'
             else:
-                before, after = sentences(original), sentences(updated)
                 for old, new in zip(original, updated):
                     old.getparent().replace(old, new)
                 status = '수합'
@@ -204,14 +307,14 @@ def merge(src, batch, out, inbox=None, normalize=False):
                 if normalize and fmt != '동일':
                     ranges.extend([str(d['sec']), f"{d['start']}:{d['end']}"])
                     reason += ', 1단계 기준 재정렬'
-        statuses.append((name, status, changed, fmt, reason))
-        for row in d['items']:
-            result = check_sentence(row, before, after) if status == '수합' else status
-            checks.append((name, row['id'], row['priority'], row['location'], result))
+        statuses.append((name, status, changed, fmt, reason, marks))
+        for i, row in enumerate(d['items']):
+            result = reviews[i] if status == '수합' else (status, '', '')
+            checks.append((name, row['id'], row['priority'], row['location'], *result))
     unmatched = sum(not any(p.stem.casefold().startswith(f"{d['name']}_회신".casefold())
                             for d in deps) for p in replies)
     if unmatched:
-        statuses.append(('미분류', '보류', '', '', f'파일명 규칙 밖 {unmatched}개. 회신 폴더 확인 필요'))
+        statuses.append(('미분류', '보류', '', '', f'파일명 규칙 밖 {unmatched}개. 회신 폴더 확인 필요', ''))
     out.mkdir(parents=True)
     result = out/('시험용_수합본.hwpx' if manifest['trial'] else '수합본.hwpx')
     if ranges:
@@ -222,9 +325,10 @@ def merge(src, batch, out, inbox=None, normalize=False):
                             str(raw), str(result), *ranges], check=True)
     else:
         save_book(src, result, sections)
-    report(out/'회신현황.csv', ['부서', '상태', '수정 문단', '서식 비교', '처리 내역'], statuses)
-    report(out/'요청점검표.csv', ['부서', '번호', '중요도', '위치', '대조 결과'], checks)
-    print(dict(Counter(r[1] for r in statuses)), dict(Counter(r[-1] for r in checks)))
+    report(out/'회신현황.csv', ['부서', '상태', '수정 문단', '서식 비교', '처리 내역',
+                           '표시 글자 수(배포→회신)'], statuses)
+    report(out/'요청점검표.csv', ['부서', '번호', '중요도', '위치', '대조 결과', '회신 색 표시', '회신 메모'], checks)
+    print(dict(Counter(r[1] for r in statuses)), dict(Counter(r[4] for r in checks)))
     return statuses, checks
 
 

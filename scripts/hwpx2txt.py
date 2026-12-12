@@ -1,14 +1,33 @@
-import zipfile, sys, re
-from lxml import etree
-P='{http://www.hancom.co.kr/hwpml/2011/paragraph}'
-for path in sys.argv[1:-1]:
-    z=zipfile.ZipFile(path); out=[]
-    for n in sorted(x for x in z.namelist() if re.match(r'Contents/section\d+\.xml',x)):
-        t=etree.fromstring(z.read(n))
-        for p in t.iter(P+'p'):
-            if p.find('.//'+P+'p') is not None: continue  # leaf paragraphs only
-            s=''.join(x.text or '' for x in p.iter(P+'t')).strip()
-            if s: out.append(s)
-    import os; name=os.path.basename(path).rsplit('.',1)[0]
-    open(f"{sys.argv[-1]}/{name}.txt",'w',encoding='utf-8').write('\n'.join(out))
-    print(name, len(out), 'lines', sum(map(len,out)), 'chars')
+"""본문과 표의 글을 문단별로 뽑는다. 메모 내용은 본문에서 뺀다.
+사용: python hwpx2txt.py 작업본.hwpx [추가.hwpx ...] 출력폴더
+"""
+import argparse
+from pathlib import Path
+import zipfile
+
+from dept_hwpx import P, in_memo, read_sections
+
+
+def paragraphs(src):
+    with zipfile.ZipFile(src) as z:
+        sections = read_sections(z)
+    for _, root in sorted(sections.items()):
+        for p in root.iter(P+'p'):
+            if in_memo(p):
+                continue
+            # 메모가 달린 문단도 본문이다. 자식 문단은 그 차례에 별도로 읽는다.
+            line = ''.join(''.join(t.itertext()) for t in p.findall(P+'run/'+P+'t')).strip()
+            if line:
+                yield line
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('src', nargs='+', type=Path)
+    parser.add_argument('out', type=Path)
+    args = parser.parse_args()
+    for src in args.src:
+        lines = list(paragraphs(src))
+        with (args.out/(src.stem+'.txt')).open('x', encoding='utf-8') as f:
+            f.write('\n'.join(lines))
+        print(src.stem, len(lines), '문단', sum(map(len, lines)), '글자')

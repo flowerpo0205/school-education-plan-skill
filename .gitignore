@@ -1,2 +1,22 @@
 __pycache__/
 *.pyc
+
+# 학교별 원문, 배포 기록과 검토 자료는 프로젝트 폴더에만 둔다.
+*.[hH][wW][pP]
+*.[hH][wW][pP][xX]
+*.xlsx
+*.pdf
+*.csv
+*.zip
+*.txt
+!requirements.txt
+*.json
+!examples/*.json
+CLAUDE.md
+_작업기록.md
+01 원본/
+02 작업본/
+03 상위문서/
+04 학교평가/
+05 부서 제출/
+06 최종/

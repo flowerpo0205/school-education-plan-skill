@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""반영목록의 승인·담당을 대조하고 분할 전 확정된 단순 교체만 적용한다.
-
-dept_split.py에서 prepare(xlsx, cfg, sections, mode)를 호출한다.
-sections는 섹션 번호별 XML 루트다. 반환값은 부서별 요청과 전 행의 처리 기록이다.
-"""
+"""반영목록의 승인·담당을 읽는다. prepare는 요청과 이전 단순 교체 방식에만 쓴다."""
 import re
 import unicodedata
 
@@ -19,8 +15,13 @@ HEADERS = {
     'priority': r'중요도',
     'decision': r'(?:사용자|교육과정부장|부장)?확인(?:칸)?',
     'owner': r'(?:담당)?부서(?:명)?',
+    'action': r'처리(?:방식|유형)?',
+    'memo': r'메모(?:내용)?',
+    'sec': r'구역|섹션',
+    'top': r'(?:최상위)?문단(?:번호)?',
 }
 APPROVED = {'반영', '승인'}
+MEMO = {'메모', '판단필요', '신규사업', '신규사업채택', '학교여건', '검토필요', '미정'}
 # 발송 전에 별도로 이름 등을 대조한다. 아래 항목은 의심 행 전체를 보류한다.
 SENSITIVE = re.compile(
     r'@|성명|연락처|담당자|이메일|\b0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}\b|\b\d{6}[- ]?\d{7}\b'
@@ -28,7 +29,13 @@ SENSITIVE = re.compile(
     r'|\b(?:교사|교장|교감|부장|주무관)\s+[가-힣]{3}\b')
 
 
-def _rows(path):
+def needs_memo(row):
+    return (bool(row.get('memo'))
+            or any(row.get(k, '').replace(' ', '') in MEMO for k in ('action', 'priority'))
+            or bool(re.search(r'신규\s*사업\s*채택|학교\s*여건|판단\s*필요', row['new'])))
+
+
+def read_proposals(path):
     """연도·제목 행이 달라져도 열 제목으로 찾는다. 수식은 승인 값으로 읽지 않는다."""
     wb = openpyxl.load_workbook(path, read_only=True, data_only=False)
     try:
@@ -43,7 +50,7 @@ def _rows(path):
                     continue
                 for key, pattern in HEADERS.items():
                     hits = [i for i, t in enumerate(titles) if re.fullmatch(pattern, t)]
-                    if not hits and key == 'owner':
+                    if not hits and key in ('owner', 'action', 'memo', 'sec', 'top'):
                         continue
                     if len(hits) != 1:
                         raise ValueError(f'반영목록 {n}행의 열 이름 확인 ({pattern})')
@@ -200,7 +207,7 @@ def prepare(xlsx, cfg, sections, mode):
     """미승인 포함 여부는 요청에만 적용한다. 미승인 문구는 어느 방식에서도 바꾸지 않는다."""
     if mode not in ('approved', 'all'):
         raise ValueError('요청 방식은 approved 또는 all입니다.')
-    rows = _rows(xlsx)
+    rows = read_proposals(xlsx)
     depts = cfg['departments']
     names = _aliases(depts)
     buckets = {d['name']: [] for d in depts}
@@ -229,8 +236,9 @@ def prepare(xlsx, cfg, sections, mode):
         if mode == 'approved' and row['decision'] not in APPROVED:
             rec.update(status='승인 대기', reason='확인 칸 미승인')
             continue
-        e = edits.get(num)
-        if (not e and cfg.get('confirmed') is True and cfg.get('auto_detect', True) is True
+        memo = needs_memo(row)
+        e = None if memo else edits.get(num)
+        if (not memo and not e and cfg.get('confirmed') is True and cfg.get('auto_detect', True) is True
                 and not re.search(r'인용|실적|연혁|실태|설문|부록|학칙|규정|확인', row['location'])):
             e = _infer(row, owners, depts, sections)
         if e:

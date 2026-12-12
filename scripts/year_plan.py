@@ -2,7 +2,7 @@
 """연도 표기를 분류해 검토용 엑셀과 year_plan.json을 만든다.
 사용: python year_plan.py years.json year_rules.json 검토목록.xlsx
 - year_rules.json: years.json 번호(i)별 분류. 에이전트가 문맥을 읽고 채운 뒤 사용자 확인을 받는다.
-  형식은 examples/year_rules.json. 번호 범위는 "190-206"처럼 써도 된다.
+  형식은 examples/year_rules.json. 번호 범위는 "2-3"처럼 써도 된다.
 - 적지 않은 번호는 모두 '연도 +shift'(기본 +1).
 """
 import json, sys

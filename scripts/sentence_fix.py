@@ -2,7 +2,7 @@
 """문장 고치기: 문단 전체 글에서 old를 new로 바꾸고, 문단 글을 첫 조각에 모은 뒤 linesegarray를 지운다.
 run이 여러 조각으로 쪼개진 문장도 고칠 수 있다(조각마다 글자 모양이 다르면 첫 조각 모양이 된다).
 사용: python sentence_fix.py 입력.hwpx 출력.hwpx fixes.json
-fixes.json: [{"old": "교육부 고시 제2015-74호", "new": "교육부 고시 제2022-33호"}, ...]  (examples/fixes.json)
+fixes.json: [{"old": "가상 지침 제1호", "new": "가상 지침 제2호"}, ...]  (examples/fixes.json)
 - old가 한 번도 안 나오면 경고를 낸다. 확인 안 된 고시 번호는 지어내지 말고 빼 둔다.
 """
 import sys, zipfile, re, json

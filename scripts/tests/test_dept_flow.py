@@ -126,7 +126,7 @@ class DepartmentFlowTests(unittest.TestCase):
 
     def distribute(self):
         self.config.write_text(json.dumps(self.cfg, ensure_ascii=False), encoding='utf-8')
-        split(self.src, self.xlsx, self.config, self.batch)
+        split(self.src, self.xlsx, self.config, self.batch, mode='approved')
 
     def sent(self, name):
         return self.batch/'배포'/name/f'{name}.hwpx'
